@@ -1,20 +1,35 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { Navbar } from '@/components/layout/Navbar';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { AppShell } from '@/components/layout/AppShell';
 import { HomePage } from '@/components/layout/HomePage';
-import { ProcessDetailPage } from '@/components/layout/ProcessDetailPage';
 import { NotFoundPage } from '@/components/layout/NotFoundPage';
+import { LibraryPage } from '@/pages/LibraryPage';
+import { LearnPage } from '@/pages/LearnPage';
+import { ProgressPage } from '@/pages/ProgressPage';
+import { ReviewPage } from '@/pages/ReviewPage';
+import { AuthProvider } from '@/context/AuthContext';
+import { LearningProvider } from '@/context/LearningContext';
+import { AuthPage } from '@/pages/AuthPage';
+import { DraftPage } from '@/pages/DraftPage';
 
 function App() {
   return (
     <BrowserRouter>
-      <div className="min-h-screen bg-background text-foreground">
-        <Navbar />
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/process/:id" element={<ProcessDetailPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
-      </div>
+      <AuthProvider>
+        <LearningProvider>
+          <AppShell>
+            <Routes>
+              <Route path="/" element={<HomePage />} />
+              <Route path="/auth" element={<AuthPage />} />
+              <Route path="/library" element={<LibraryPage />} />
+              <Route path="/learn/:courseId/:lessonId" element={<LearnPage />} />
+              <Route path="/progress" element={<ProgressPage />} />
+              <Route path="/review" element={<ReviewPage />} />
+              <Route path="/draft" element={<DraftPage />} />
+              <Route path="*" element={<NotFoundPage />} />
+            </Routes>
+          </AppShell>
+        </LearningProvider>
+      </AuthProvider>
     </BrowserRouter>
   );
 }

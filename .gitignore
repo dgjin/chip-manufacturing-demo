@@ -6,5 +6,6 @@ dist-ssr
 .vercel
 .vercel-tmp
 .env*
+.data/
 tsconfig.app.tsbuildinfo
 tsconfig.tsbuildinfo
