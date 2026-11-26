@@ -1,0 +1,103 @@
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME:-zhixu_learning}
+      MYSQL_USER: ${DB_USER:-zhixu_app}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+    volumes:
+      - zhixu_mysql_prod:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h localhost -p"$${MYSQL_ROOT_PASSWORD}" || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    # 生产环境不要把 3306 暴露到公网；如需调试，只绑定 127.0.0.1
+    ports:
+      - '127.0.0.1:3308:3306'
+
+  worker:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      WEB_ORIGIN: ${WEB_ORIGIN:?set WEB_ORIGIN to your https origin}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-zhixu_learning}
+      DB_USER: ${DB_USER:-zhixu_app}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      DB_SKIP_CREATE: '1'
+      VISUAL_RENDER_ENABLED: '0'
+      WORKER_POLL_MS: '1500'
+      WORKER_LEASE_MS: '600000'
+      WORKER_TYPES: 'generation,refinement'
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+    volumes:
+      - zhixu_app_data:/app/.data
+
+  render-worker:
+    profiles: ['render']
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      WEB_ORIGIN: ${WEB_ORIGIN:?set WEB_ORIGIN to your https origin}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-zhixu_learning}
+      DB_USER: ${DB_USER:-zhixu_app}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      DB_SKIP_CREATE: '1'
+      VISUAL_RENDER_ENABLED: '1'
+      WORKER_POLL_MS: '1500'
+      WORKER_LEASE_MS: '600000'
+      WORKER_TYPES: 'visual'
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+    volumes:
+      - zhixu_app_data:/app/.data
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      API_HOST: 0.0.0.0
+      API_PORT: 3002
+      WEB_ORIGIN: ${WEB_ORIGIN:?set WEB_ORIGIN to your https origin}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-zhixu_learning}
+      DB_USER: ${DB_USER:-zhixu_app}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      DB_SKIP_CREATE: '1'
+      COOKIE_SECURE: '1'
+      ALLOW_INSECURE_ORIGIN: '0'
+      VISUAL_RENDER_ENABLED: '0'
+      RATE_LIMIT_BACKEND: mysql
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+    volumes:
+      - zhixu_app_data:/app/.data
+    ports:
+      # 生产建议只暴露给反向代理，由 Nginx/Caddy 终止 TLS
+      - '127.0.0.1:3002:3002'
+
+volumes:
+  zhixu_mysql_prod:
+    name: zhixu_mysql_prod
+  zhixu_app_data:
+    name: zhixu_app_data

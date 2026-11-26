@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import {
   generateCourse as generateCourseWithModel,
-  refineCourse as refineCourseWithModel,
   regenerateLesson as regenerateLessonWithModel,
   testModel,
   validateCourseInput,
@@ -17,16 +16,16 @@ import {
   setSessionCookie,
 } from './auth.js';
 import { documentUpload, extractDocument } from './documents.js';
+import { config } from './config.js';
+import { logger, requestLogger } from './logger.js';
+import { metricsSnapshot } from './metrics.js';
+import { createDatabaseRateLimiter, createRateLimiter, securityHeaders } from './security.js';
+import { normalizeRenderDemo, renderVisual, visualAssetPath } from './visualRender.js';
+import { fetchWebSource } from './webSource.js';
 import {
-  cancelGenerationJob,
-  createGenerationJob,
-  getGenerationJob,
-  runGenerationJob,
-} from './generationJobs.js';
-import { createRateLimiter, securityHeaders } from './security.js';
-import {
+  cancelBackgroundJob,
   closeDatabase,
-  createGenerationJobRecord,
+  createBackgroundJob,
   createSession,
   deleteCourse,
   deleteModelConfig,
@@ -34,8 +33,11 @@ import {
   getDueReviews,
   getGenerationJobRecord,
   getLearningAnalytics,
+  getLearningEffect,
+  getLearningGraph,
   getLearningState,
   getModelConfig,
+  pingDatabase,
   getModelCredentials,
   getUserBySession,
   importCourses,
@@ -43,7 +45,6 @@ import {
   listLessonVersions,
   logLearningEvent,
   loginUser,
-  markInterruptedGenerationJobs,
   recordQuizAttempt,
   registerUser,
   resetCourseProgress,
@@ -53,28 +54,37 @@ import {
   saveModelConfig,
   setLessonProgress,
   updateCourse,
-  updateGenerationJobRecord,
   updateLessonContent,
 } from './db.js';
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const distDirectory = path.resolve(currentDirectory, '../dist');
 const app = express();
-const trustedWebOrigins = new Set(
-  (process.env.WEB_ORIGIN || 'http://127.0.0.1:5173,http://localhost:5173')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean)
-);
+const trustedWebOrigins = new Set(config.webOrigins);
 const asyncRoute = (handler) => (request, response, next) => {
   Promise.resolve(handler(request, response, next)).catch(next);
 };
 
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', config.trustProxy);
 app.use(securityHeaders);
+app.use(requestLogger);
 app.use(express.json({ limit: '10mb' }));
-app.use('/api/auth', createRateLimiter({ name: 'auth', windowMs: 15 * 60 * 1000, max: 40 }));
+const rateLimiter = (options) =>
+  config.rateLimitBackend === 'mysql'
+    ? createDatabaseRateLimiter(options)
+    : createRateLimiter(options);
+const generationLimiter = rateLimiter({
+  name: 'generate',
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+});
+app.use('/api/auth', rateLimiter({ name: 'auth', windowMs: 15 * 60 * 1000, max: 40 }));
+const visualRenderLimiter = rateLimiter({
+  name: 'visual-render',
+  windowMs: 60 * 60 * 1000,
+  max: 12,
+});
 app.use('/api', (request, response, next) => {
   response.set('Cache-Control', 'no-store');
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
@@ -119,7 +129,7 @@ app.post(
     const user = await registerUser(input);
     const token = createSessionToken();
     await createSession(user.id, token);
-    setSessionCookie(response, token, request.secure);
+    setSessionCookie(response, token, request.secure || config.secureCookies);
     response.status(201).json({ user });
   })
 );
@@ -132,7 +142,7 @@ app.post(
     if (!user) return response.status(401).json({ message: '邮箱或密码不正确' });
     const token = createSessionToken();
     await createSession(user.id, token);
-    setSessionCookie(response, token, request.secure);
+    setSessionCookie(response, token, request.secure || config.secureCookies);
     response.json({ user });
   })
 );
@@ -141,7 +151,7 @@ app.post(
   '/api/auth/logout',
   asyncRoute(async (request, response) => {
     await deleteSession(getSessionToken(request));
-    clearSessionCookie(response, request.secure);
+    clearSessionCookie(response, request.secure || config.secureCookies);
     response.status(204).end();
   })
 );
@@ -195,6 +205,16 @@ app.post(
 );
 
 app.post(
+  '/api/ai/documents/fetch-url',
+  rateLimiter({ name: 'web-source', windowMs: 60 * 60 * 1000, max: 20 }),
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    requireUser(request);
+    response.json({ document: await fetchWebSource(request.body?.url) });
+  })
+);
+
+app.post(
   '/api/ai/documents/extract',
   asyncRoute(async (request, response) => {
     await authenticate(request);
@@ -211,55 +231,30 @@ app.post(
 
 app.post(
   '/api/ai/generate-course/jobs',
-  createRateLimiter({ name: 'generate', windowMs: 60 * 60 * 1000, max: 20 }),
+  generationLimiter,
   asyncRoute(async (request, response) => {
     await authenticate(request);
     const user = requireUser(request);
     const input = validateCourseInput(request.body);
-    const config = await getModelCredentials(user.id);
-    const job = createGenerationJob(user.id);
-    await createGenerationJobRecord({ id: job.id, userId: user.id });
+    await getModelCredentials(user.id);
+    const jobId = await createBackgroundJob({
+      userId: user.id,
+      type: 'generation',
+      input,
+      stage: 'outline',
+    });
     await logLearningEvent(user.id, 'generation_started', {
-      jobId: job.id,
+      jobId,
       lessonCount: input.lessonCount,
       hasDocument: Boolean(input.sourceDocument),
     });
-    void runGenerationJob(
-      job.id,
-      ({ signal, onProgress }) =>
-        generateCourseWithModel(config, input, user, { signal, onProgress }),
-      (finished) => {
-        void updateGenerationJobRecord(job.id, {
-          status: finished.status,
-          stage: finished.stage,
-          completed: finished.completed,
-          total: finished.total,
-          ...(finished.error ? { error: finished.error } : {}),
-          ...(finished.course ? { course: finished.course } : {}),
-        }).catch(() => undefined);
-        void logLearningEvent(user.id, `generation_${finished.status}`, {
-          jobId: finished.id,
-          completed: finished.completed,
-          total: finished.total,
-          ...(finished.error ? { error: finished.error } : {}),
-        });
-      },
-      (progress) => {
-        void updateGenerationJobRecord(job.id, {
-          status: progress.status,
-          stage: progress.stage,
-          completed: progress.completed,
-          total: progress.total,
-        }).catch(() => undefined);
-      }
-    );
-    response.status(202).json({ jobId: job.id });
+    response.status(202).json({ jobId });
   })
 );
 
 app.post(
   '/api/ai/refine-course/jobs',
-  createRateLimiter({ name: 'generate', windowMs: 60 * 60 * 1000, max: 20 }),
+  generationLimiter,
   asyncRoute(async (request, response) => {
     await authenticate(request);
     const user = requireUser(request);
@@ -282,42 +277,15 @@ app.post(
     ) {
       return response.status(400).json({ message: '请选择要完善的章节' });
     }
-    const config = await getModelCredentials(user.id);
-    const job = createGenerationJob(user.id);
-    await createGenerationJobRecord({ id: job.id, userId: user.id });
-    await logLearningEvent(user.id, 'refinement_started', {
-      jobId: job.id,
-      lessonCount: lessonIds.length,
+    await getModelCredentials(user.id);
+    const jobId = await createBackgroundJob({
+      userId: user.id,
+      type: 'refinement',
+      input: { course, instruction, lessonIds },
+      stage: 'lessons',
     });
-    void runGenerationJob(
-      job.id,
-      ({ signal, onProgress }) =>
-        refineCourseWithModel(config, course, instruction, lessonIds, { signal, onProgress }),
-      (finished) => {
-        void updateGenerationJobRecord(job.id, {
-          status: finished.status,
-          stage: finished.stage,
-          completed: finished.completed,
-          total: finished.total,
-          ...(finished.error ? { error: finished.error } : {}),
-          ...(finished.course ? { course: finished.course } : {}),
-        }).catch(() => undefined);
-        void logLearningEvent(user.id, `refinement_${finished.status}`, {
-          jobId: finished.id,
-          completed: finished.completed,
-          total: finished.total,
-        });
-      },
-      (progress) => {
-        void updateGenerationJobRecord(job.id, {
-          status: progress.status,
-          stage: progress.stage,
-          completed: progress.completed,
-          total: progress.total,
-        }).catch(() => undefined);
-      }
-    );
-    response.status(202).json({ jobId: job.id });
+    await logLearningEvent(user.id, 'refinement_started', { jobId, lessonCount: lessonIds.length });
+    response.status(202).json({ jobId });
   })
 );
 
@@ -326,9 +294,7 @@ app.get(
   asyncRoute(async (request, response) => {
     await authenticate(request);
     const user = requireUser(request);
-    const job =
-      getGenerationJob(request.params.jobId, user.id) ??
-      (await getGenerationJobRecord(request.params.jobId, user.id));
+    const job = await getGenerationJobRecord(request.params.jobId, user.id);
     if (!job) return response.status(404).json({ message: '生成任务不存在或已过期' });
     response.json({ job });
   })
@@ -339,26 +305,15 @@ app.post(
   asyncRoute(async (request, response) => {
     await authenticate(request);
     const user = requireUser(request);
-    const job =
-      cancelGenerationJob(request.params.jobId, user.id) ??
-      (await getGenerationJobRecord(request.params.jobId, user.id));
+    const job = await cancelBackgroundJob(request.params.jobId, user.id);
     if (!job) return response.status(404).json({ message: '生成任务不存在或已过期' });
-    if (!['completed', 'failed', 'cancelled'].includes(job.status)) {
-      await updateGenerationJobRecord(job.id, {
-        status: 'cancelled',
-        stage: job.stage,
-        completed: job.completed,
-        total: job.total,
-      });
-      job.status = 'cancelled';
-    }
     response.json({ job });
   })
 );
 
 app.post(
   '/api/ai/generate-course',
-  createRateLimiter({ name: 'generate', windowMs: 60 * 60 * 1000, max: 20 }),
+  generationLimiter,
   asyncRoute(async (request, response) => {
     await authenticate(request);
     const user = requireUser(request);
@@ -369,13 +324,35 @@ app.post(
   })
 );
 
+app.get('/api/health', (_request, response) => {
+  response.json({
+    status: 'ok',
+    version: config.version,
+    uptimeSeconds: Math.round(process.uptime()),
+  });
+});
+
 app.get(
-  '/api/health',
+  '/api/ready',
   asyncRoute(async (_request, response) => {
-    await getLearningState();
-    response.json({ status: 'ok', database: process.env.DB_NAME || 'zhixu_learning' });
+    try {
+      await pingDatabase();
+      response.json({ status: 'ready', database: config.db.name });
+    } catch (error) {
+      logger.error('readiness_failed', { message: error.message });
+      response.status(503).json({ status: 'not_ready' });
+    }
   })
 );
+
+app.get('/api/metrics', (request, response) => {
+  if (!config.metricsToken) return response.status(404).json({ message: 'Not found' });
+  if (request.get('authorization') !== `Bearer ${config.metricsToken}`) {
+    return response.status(401).json({ message: 'Unauthorized' });
+  }
+  response.json(metricsSnapshot());
+  return undefined;
+});
 
 app.get(
   '/api/learning/state',
@@ -515,11 +492,7 @@ app.get(
     await authenticate(request);
     const user = requireUser(request);
     response.json({
-      versions: await listLessonVersions(
-        request.params.courseId,
-        request.params.lessonId,
-        user.id
-      ),
+      versions: await listLessonVersions(request.params.courseId, request.params.lessonId, user.id),
     });
   })
 );
@@ -545,7 +518,7 @@ app.post(
 
 app.post(
   '/api/learning/courses/:courseId/lessons/:lessonId/regenerate',
-  createRateLimiter({ name: 'generate', windowMs: 60 * 60 * 1000, max: 20 }),
+  generationLimiter,
   asyncRoute(async (request, response) => {
     await authenticate(request);
     const user = requireUser(request);
@@ -629,21 +602,109 @@ app.post(
   asyncRoute(async (request, response) => {
     await authenticate(request);
     const user = requireUser(request);
-    const allowed = ['lesson_viewed', 'demo_played', 'review_started'];
+    const allowed = ['lesson_viewed', 'demo_played', 'review_started', 'placement_completed'];
     const type = typeof request.body?.type === 'string' ? request.body.type : '';
     if (!allowed.includes(type)) {
       return response.status(400).json({ message: '事件类型无效' });
     }
     const payload =
-      request.body?.payload && typeof request.body.payload === 'object'
-        ? request.body.payload
-        : {};
+      request.body?.payload && typeof request.body.payload === 'object' ? request.body.payload : {};
     const serialized = JSON.stringify(payload);
     if (serialized.length > 2000) {
       return response.status(400).json({ message: '事件内容过大' });
     }
     await logLearningEvent(user.id, type, payload);
     response.status(204).end();
+  })
+);
+
+app.post(
+  '/api/ai/visuals/render',
+  visualRenderLimiter,
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    requireUser(request);
+    if (!config.visualRenderEnabled) {
+      return response.status(503).json({ message: '当前部署未启用视频渲染' });
+    }
+    const result = await renderVisual(request.body?.demo);
+    response.json(result);
+  })
+);
+
+app.post(
+  '/api/ai/visuals/jobs',
+  visualRenderLimiter,
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    const demo = normalizeRenderDemo(request.body?.demo);
+    const jobId = await createBackgroundJob({
+      userId: user.id,
+      type: 'visual',
+      input: { demo },
+      stage: 'rendering',
+    });
+    response.status(202).json({ jobId });
+  })
+);
+
+app.get(
+  '/api/ai/visuals/jobs/:jobId',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    const job = await getGenerationJobRecord(request.params.jobId, user.id);
+    if (!job || job.type !== 'visual') {
+      return response.status(404).json({ message: '渲染任务不存在' });
+    }
+    response.json({ job });
+  })
+);
+
+app.post(
+  '/api/ai/visuals/jobs/:jobId/cancel',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    const job = await cancelBackgroundJob(request.params.jobId, user.id);
+    if (!job || job.type !== 'visual') {
+      return response.status(404).json({ message: '渲染任务不存在' });
+    }
+    response.json({ job });
+  })
+);
+
+app.get(
+  '/api/ai/visuals/assets/:name',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    requireUser(request);
+    const file = visualAssetPath(request.params.name);
+    if (!file) return response.status(404).json({ message: '视频不存在' });
+    response.set('Cache-Control', 'private, max-age=86400, immutable');
+    response.type('video/mp4');
+    response.sendFile(file, (error) => {
+      if (error && !response.headersSent) response.status(404).json({ message: '视频不存在' });
+    });
+  })
+);
+
+app.get(
+  '/api/learning/effect',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    response.json({ effect: await getLearningEffect(user.id) });
+  })
+);
+
+app.get(
+  '/api/learning/graph',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    response.json({ graph: await getLearningGraph(user.id) });
   })
 );
 
@@ -659,10 +720,16 @@ app.get(
 app.use('/api', (_request, response) => response.status(404).json({ message: 'API not found' }));
 app.use(express.static(distDirectory));
 app.get('*', (_request, response) => response.sendFile(path.join(distDirectory, 'index.html')));
-app.use((error, _request, response, _next) => {
+app.use((error, request, response, _next) => {
   const uploadError = error.name === 'MulterError';
   const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : error.status || (uploadError ? 400 : 500);
-  if (status >= 500) console.error('API request failed:', error.message);
+  if (status >= 500) {
+    logger.error('api_request_failed', {
+      requestId: request.requestId,
+      message: error.message,
+      stack: config.isProduction ? undefined : error.stack,
+    });
+  }
   response.status(status).json({
     message:
       error.code === 'LIMIT_FILE_SIZE'
@@ -675,17 +742,49 @@ app.use((error, _request, response, _next) => {
   });
 });
 
-const port = Number(process.env.API_PORT || 3002);
-const host = process.env.API_HOST || '127.0.0.1';
+const port = config.apiPort;
+const host = config.apiHost;
 await initializeDatabase();
-await markInterruptedGenerationJobs();
-app.listen(port, host, () => {
-  console.log(`Zhixu API listening on http://${host}:${port}`);
+const server = app.listen(port, host, () => {
+  logger.info('server_started', {
+    host,
+    port,
+    env: config.isProduction ? 'production' : 'development',
+  });
 });
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, async () => {
-    await closeDatabase();
-    process.exit(0);
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info('shutdown_started', { signal });
+  const force = setTimeout(() => {
+    logger.error('shutdown_timeout');
+    process.exit(1);
+  }, 10_000);
+  force.unref();
+  server.close(async () => {
+    try {
+      await closeDatabase();
+    } finally {
+      clearTimeout(force);
+      logger.info('shutdown_complete');
+      process.exit(0);
+    }
   });
 }
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    void shutdown(signal);
+  });
+}
+process.on('unhandledRejection', (reason) => {
+  logger.error('unhandled_rejection', {
+    message: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+process.on('uncaughtException', (error) => {
+  logger.error('uncaught_exception', { message: error.message, stack: error.stack });
+  process.exit(1);
+});

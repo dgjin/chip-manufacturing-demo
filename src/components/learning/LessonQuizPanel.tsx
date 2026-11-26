@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Lightbulb,
   ListChecks,
   RotateCcw,
   X,
@@ -42,6 +43,7 @@ export function LessonQuizPanel({
   const items = lesson.quizItems?.length ? lesson.quizItems : [lesson.quiz];
   const [answers, setAnswers] = useState<AnswerState[]>(() => initialAnswers(items.length));
   const [index, setIndex] = useState(0);
+  const [hintOpen, setHintOpen] = useState(false);
   const startedAt = useRef<number | null>(null);
 
   const item = items[index];
@@ -96,12 +98,14 @@ export function LessonQuizPanel({
   const goTo = (nextIndex: number) => {
     const bounded = Math.max(0, Math.min(nextIndex, items.length - 1));
     setIndex(bounded);
+    setHintOpen(false);
     startedAt.current = Date.now();
   };
 
   const resetRound = () => {
     setAnswers(initialAnswers(items.length));
     setIndex(0);
+    setHintOpen(false);
     startedAt.current = Date.now();
   };
 
@@ -225,14 +229,34 @@ export function LessonQuizPanel({
             </div>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={submit}
-            disabled={answer.selected === null}
-            className="mt-5 h-11 rounded-xl bg-violet-600 px-6 text-sm font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400"
-          >
-            提交答案
-          </button>
+          <div className="mt-5">
+            <div className="flex flex-wrap items-start gap-3">
+              <button
+                type="button"
+                onClick={submit}
+                disabled={answer.selected === null}
+                className="h-11 rounded-xl bg-violet-600 px-6 text-sm font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400"
+              >
+                提交答案
+              </button>
+              {item.hint ? (
+                <button
+                  type="button"
+                  onClick={() => setHintOpen((value) => !value)}
+                  className="flex h-11 items-center gap-1.5 rounded-xl border border-violet-200 bg-white px-4 text-xs font-semibold text-violet-700 hover:bg-violet-50"
+                  aria-expanded={hintOpen}
+                >
+                  <Lightbulb size={14} />
+                  {hintOpen ? '收起提示' : '给个提示'}
+                </button>
+              ) : null}
+            </div>
+            {hintOpen && item.hint ? (
+              <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-xs leading-6 text-amber-900">
+                {item.hint}
+              </p>
+            ) : null}
+          </div>
         )}
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-violet-100 pt-4">

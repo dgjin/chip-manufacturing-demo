@@ -56,6 +56,8 @@ function normalizeText(value) {
 
 export async function extractDocument(file) {
   if (!file?.buffer?.length) throw new HttpError(400, '请选择要导入的 PDF、DOC 或 DOCX 文件');
+  // 文件名需要去掉控制字符，这是有意的正则。
+  // eslint-disable-next-line no-control-regex
   const name = file.originalname.replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!name || name.length > 255) throw new HttpError(400, '文档文件名无效');
   const extension = path.extname(name).toLowerCase();

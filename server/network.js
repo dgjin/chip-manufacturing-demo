@@ -19,7 +19,10 @@ export function isPrivateIp(address) {
   if (value.startsWith('fe80:') || value.startsWith('fc') || value.startsWith('fd')) return true;
   if (isIP(value) === 6) return value.startsWith('ff');
   const parts = value.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+  if (
+    parts.length !== 4 ||
+    parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
+  ) {
     return false;
   }
   const [first, second] = parts;
@@ -70,4 +73,37 @@ export async function assertSafeModelEndpoint(baseUrl) {
     throw privateEndpointError();
   }
   safeHosts.set(hostname, Date.now() + SAFE_HOST_TTL_MS);
+}
+
+export async function assertSafePublicUrl(urlString, label = '网页地址') {
+  let url;
+  try {
+    url = new URL(urlString);
+  } catch {
+    throw new HttpError(400, `${label}格式无效`);
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new HttpError(400, `${label}仅支持不带账号信息的 HTTP(S) 地址`);
+  }
+  const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
+    throw new HttpError(400, `${label}不能指向本机或内网`);
+  }
+  if (isIP(hostname)) {
+    if (isPrivateIp(hostname)) throw new HttpError(400, `${label}不能指向本机或内网`);
+    return url;
+  }
+  const cachedUntil = safeHosts.get(hostname);
+  if (cachedUntil && cachedUntil > Date.now()) return url;
+  let addresses;
+  try {
+    addresses = await lookup(hostname, { all: true, verbatim: true });
+  } catch {
+    throw new HttpError(400, `${label}无法解析，请检查地址和网络`);
+  }
+  if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
+    throw new HttpError(400, `${label}不能指向本机或内网`);
+  }
+  safeHosts.set(hostname, Date.now() + SAFE_HOST_TTL_MS);
+  return url;
 }

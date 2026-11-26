@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Clock3,
+  Compass,
   Globe2,
   Heart,
   History,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { LessonDemoGallery } from '@/components/learning/LessonDemoGallery';
+import { LessonNarrator } from '@/components/learning/LessonNarrator';
 import { LessonQuizPanel } from '@/components/learning/LessonQuizPanel';
 import { LessonHistoryModal } from '@/components/learning/LessonHistoryModal';
 import { LessonRegenerateModal } from '@/components/learning/LessonRegenerateModal';
@@ -29,9 +31,10 @@ import { LessonMediaGallery } from '@/components/learning/LessonMediaGallery';
 import { useAuth } from '@/context/AuthContext';
 import { useLearning } from '@/context/LearningContext';
 import { extractParameterClaims } from '@/lib/contentTrust';
+import { buildLessonBlocks } from '@/lib/lessonBlocks';
 import { getCourseProgress } from '@/lib/learning';
 import { learningApi } from '@/lib/learningApi';
-import type { Lesson } from '@/types/learning';
+import type { Lesson, LessonBlock } from '@/types/learning';
 
 export function LearnPage() {
   const { courseId, lessonId } = useParams();
@@ -73,8 +76,27 @@ export function LearnPage() {
 
   const lessonIndex = course.lessons.findIndex((item) => item.id === lesson.id);
   const parameterClaims = course.source === 'generated' ? extractParameterClaims(lesson) : [];
+  const teachingSections = lesson.sections
+    .map((section, index) => ({ section, index }))
+    .filter(({ section }) => !/案例|练习/.test(section.heading));
+  const citedSections = new Set(
+    (lesson.citations || [])
+      .map((citation) => citation.sectionIndex)
+      .filter((index): index is number => Number.isInteger(index))
+  );
+  const uncoveredSections = teachingSections.filter(({ index }) => !citedSections.has(index));
+  const contentBlocks = lesson.blocks?.length ? lesson.blocks : buildLessonBlocks(lesson);
+  const textBlocks = contentBlocks.filter(
+    (block): block is Exclude<LessonBlock, { type: 'animation' }> => block.type !== 'animation'
+  );
   const nextLesson = course.lessons[lessonIndex + 1];
   const previousLesson = course.lessons[lessonIndex - 1];
+  const prerequisiteLesson = lesson.prerequisites?.length
+    ? course.lessons.find((item) => item.id === lesson.prerequisites?.[0])
+    : previousLesson;
+  const prerequisiteCompleted = Boolean(
+    prerequisiteLesson && course.completedLessonIds.includes(prerequisiteLesson.id)
+  );
   const completed = course.completedLessonIds.includes(lesson.id);
   const progress = getCourseProgress(course);
   const note = course.notes[lesson.id] ?? '';
@@ -340,11 +362,20 @@ export function LearnPage() {
               );
             })}
           </nav>
+          {course.lessons.length > 1 ? (
+            <Link
+              to={`/placement/${course.id}`}
+              className="mt-5 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-violet-100 bg-violet-50/60 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
+            >
+              <Compass size={13} />
+              我学过一些，先做放置测
+            </Link>
+          ) : null}
           {user && (
             <button
               type="button"
               onClick={handleReset}
-              className="mt-6 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl text-[11px] font-medium text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+              className="mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl text-[11px] font-medium text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
             >
               <RotateCcw size={13} />
               重置学习进度
@@ -370,6 +401,17 @@ export function LearnPage() {
             <p className="mt-5 border-l-2 border-violet-300 pl-4 text-[15px] leading-8 text-zinc-500">
               {lesson.intro}
             </p>
+            <LessonNarrator
+              title={lesson.title}
+              text={[
+                lesson.title,
+                lesson.intro,
+                ...lesson.sections.map((section) => `${section.heading}。${section.content}`),
+                lesson.example,
+              ]
+                .filter(Boolean)
+                .join('\n')}
+            />
 
             {course.source === 'generated' ? (
               <details className="mt-5 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3">
@@ -411,6 +453,15 @@ export function LearnPage() {
                       ? '正文引用已逐字核对，但并非每句话都有引用；未标注引用的内容仍需对照原文确认。用于生产前请核对原始资料、设备说明书或工艺文件。'
                       : '其中的具体说法不应作为工艺参数、标准或生产依据。'}
                   </p>
+                  {course.provenance?.sourceName && teachingSections.length ? (
+                    <p className={uncoveredSections.length ? 'text-amber-800' : 'text-emerald-800'}>
+                      讲解段引用覆盖：{teachingSections.length - uncoveredSections.length} /{' '}
+                      {teachingSections.length}
+                      {uncoveredSections.length
+                        ? `；${uncoveredSections.map(({ section }) => `「${section.heading}」`).join('、')}还没有引用`
+                        : '，每个讲解段都有原文依据'}
+                    </p>
+                  ) : null}
                   {parameterClaims.length ? (
                     <div>
                       <p className="font-semibold">本节带具体数值的句子（建议重点核对）：</p>
@@ -423,6 +474,24 @@ export function LearnPage() {
                   ) : null}
                 </div>
               </details>
+            ) : null}
+
+            {prerequisiteLesson && !prerequisiteCompleted ? (
+              <section className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-amber-900">建议先学</p>
+                  <p className="mt-0.5 truncate text-xs text-amber-800/80">
+                    {prerequisiteLesson.title}
+                  </p>
+                </div>
+                <Link
+                  to={`/learn/${course.id}/${prerequisiteLesson.id}`}
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg bg-white px-3 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200"
+                >
+                  先补这一节
+                  <ArrowRight size={12} />
+                </Link>
+              </section>
             ) : null}
 
             {lesson.objectives?.length ? (
@@ -442,18 +511,28 @@ export function LearnPage() {
             ) : null}
 
             <div className="mt-10 space-y-9">
-              {lesson.sections.map((section, index) => (
-                <section key={section.heading}>
-                  <div className="mb-3 flex items-center gap-3">
+              {textBlocks.map((block, index) => (
+                <section key={`${block.type}-${block.heading}`} data-block={block.type}>
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
                     <span className="font-mono text-[11px] font-semibold text-violet-500">
                       0{index + 1}
                     </span>
                     <h2 className="text-xl font-bold tracking-tight text-zinc-900">
-                      {section.heading}
+                      {block.heading}
                     </h2>
+                    {block.type === 'case' ? (
+                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[9px] font-semibold text-amber-700">
+                        案例
+                      </span>
+                    ) : null}
+                    {block.type === 'exercise' ? (
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-semibold text-emerald-700">
+                        练习
+                      </span>
+                    ) : null}
                   </div>
                   <p className="whitespace-pre-line text-[15px] leading-8 text-zinc-600">
-                    {section.content}
+                    {block.content}
                   </p>
                 </section>
               ))}

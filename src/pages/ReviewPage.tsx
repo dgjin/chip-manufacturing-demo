@@ -63,8 +63,8 @@ export function ReviewPage() {
           </span>
           <h2 className="mt-6 text-2xl font-bold tracking-tight">登录后，错题会自己回来找你。</h2>
           <p className="mt-3 max-w-lg text-sm leading-7 text-zinc-400">
-            每次测验的首答都会被记录，答错的内容按 1、3、7、21、45
-            天的间隔进入复习。匿名可以学习，但不会保存复习计划。
+            每次测验的首答都会被记录，系统按 FSRS
+            根据回忆难度安排下次复习。匿名可以学习，但不会保存复习计划。
           </p>
           <Link
             to="/auth?from=%2Freview"
@@ -248,7 +248,7 @@ export function ReviewPage() {
             <p className="mt-0.5 text-xs text-zinc-500">{item.lessonTitle}</p>
           </div>
           <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-zinc-500 ring-1 ring-zinc-200">
-            复习阶段 {item.box} / 5
+            已复习 {item.reps ?? item.box} 次
           </span>
         </div>
 
@@ -321,7 +321,16 @@ export function ReviewPage() {
               <p className="mt-1.5 text-sm leading-6 text-zinc-600">{result.explanation}</p>
               <p className="mt-2 text-[11px] text-zinc-500">
                 {result.correct
-                  ? `下次复习时间已顺延到 ${result.dueAt ? new Date(result.dueAt).toLocaleDateString('zh-CN') : '稍后'}。`
+                  ? `下次复习时间已顺延到 ${
+                      result.dueAt
+                        ? new Date(result.dueAt).toLocaleString('zh-CN', {
+                            month: 'numeric',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : '稍后'
+                    }。`
                   : '这道题明天会再出现一次。'}
               </p>
               <button

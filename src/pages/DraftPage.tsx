@@ -13,6 +13,12 @@ import {
 } from 'lucide-react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { withOriginalCourseMedia } from '@/data/lessonMedia';
+import {
+  resolveDemoSkill,
+  resolveDemoStyle,
+  visualSkillMeta,
+  visualStyleMeta,
+} from '@/lib/visualSkills';
 import { useAuth } from '@/context/AuthContext';
 import { useLearning } from '@/context/LearningContext';
 import { clearDraft, loadDraft, saveDraft } from '@/lib/courseDraft';
@@ -94,6 +100,7 @@ export function DraftPage() {
   const [progress, setProgress] = useState<GenerationJob | null>(null);
   const [refining, setRefining] = useState(Boolean(initialRefinement));
   const [sourceConfirmed, setSourceConfirmed] = useState(false);
+  const [visualConfirmed, setVisualConfirmed] = useState(false);
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const pendingRound = useRef<{ instruction: string; lessonIds: string[] } | null>(
     initialRefinement
@@ -133,6 +140,7 @@ export function DraftPage() {
           setProgress(null);
           setRefining(false);
           setSourceConfirmed(false);
+          setVisualConfirmed(false);
           setInstruction('');
           notify('本轮完善已应用；请重新核对来源与引用，再确认最终稿');
         } else if (job.status === 'failed') {
@@ -207,10 +215,31 @@ export function DraftPage() {
     (sum, lesson) => sum + (lesson.citations?.filter((citation) => citation.auto).length ?? 0),
     0
   );
+  const citationCoverage = draft.course.lessons.map((lesson) => {
+    const teaching = lesson.sections
+      .map((section, index) => ({ section, index }))
+      .filter(({ section }) => !/案例|练习/.test(section.heading));
+    const covered = new Set(
+      (lesson.citations || [])
+        .map((citation) => citation.sectionIndex)
+        .filter((index): index is number => Number.isInteger(index))
+    );
+    return {
+      lesson,
+      total: teaching.length,
+      covered: teaching.filter(({ index }) => covered.has(index)).length,
+    };
+  });
+  const lowCoverage = citationCoverage.filter(
+    (item) => item.total > 0 && item.covered < item.total
+  );
   const lessonsWithoutCitations = grounded
     ? draft.course.lessons.filter((lesson) => !lesson.citations?.length)
     : [];
-  const cannotConfirm = !sourceConfirmed || lessonsWithoutCitations.length > 0;
+  const visualDemos = draft.course.lessons.flatMap((lesson) => lesson.demos ?? []);
+  const hasVisuals = visualDemos.length > 0;
+  const cannotConfirm =
+    !sourceConfirmed || (hasVisuals && !visualConfirmed) || lessonsWithoutCitations.length > 0;
   const allSelected = selectedIds.length === draft.course.lessons.length;
   const percent = progress?.total
     ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
@@ -266,6 +295,10 @@ export function DraftPage() {
       setError(
         grounded ? '请先核对来源、引用和关键参数，并勾选确认' : '请先确认你知悉这份内容没有外部来源'
       );
+      return;
+    }
+    if (hasVisuals && !visualConfirmed) {
+      setError('请先查看全部视觉分镜，并确认图和动画与讲解一致');
       return;
     }
     if (lessonsWithoutCitations.length > 0) {
@@ -332,7 +365,7 @@ export function DraftPage() {
             确认最终稿并保存
           </button>
           <p className="text-[10px] text-zinc-400">
-            {cannotConfirm ? '先完成下方来源核对' : '确认后才会出现在内容库'}
+            {cannotConfirm ? '先完成下方来源与视觉核对' : '确认后才会出现在内容库'}
           </p>
         </div>
       </header>
@@ -575,6 +608,77 @@ export function DraftPage() {
           <section className="rounded-[22px] border border-zinc-200 bg-white p-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
+                <h2 className="text-sm font-bold text-zinc-900">视觉分镜</h2>
+                <p className="mt-1 text-[10px] leading-5 text-zinc-400">
+                  确认每张图、每段动画都和讲解一致；风格可到学习页临时切换预览。
+                </p>
+              </div>
+              <span className="rounded-full bg-violet-50 px-2.5 py-1 text-[10px] font-semibold text-violet-700">
+                {visualDemos.length} 个演示
+              </span>
+            </div>
+            {hasVisuals ? (
+              <div className="mt-3 space-y-3">
+                {draft.course.lessons.map((lesson) =>
+                  lesson.demos?.length ? (
+                    <div key={lesson.id}>
+                      <p className="text-[11px] font-semibold text-zinc-700">{lesson.title}</p>
+                      <ul className="mt-1.5 space-y-1.5">
+                        {lesson.demos.map((demo) => {
+                          const skill = resolveDemoSkill(demo);
+                          const style = resolveDemoStyle(demo);
+                          return (
+                            <li
+                              key={`${lesson.id}-${demo.kind}-${demo.title}`}
+                              className="rounded-lg bg-zinc-50 px-2.5 py-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-semibold">
+                                <span className="rounded bg-white px-1.5 py-0.5 text-zinc-500 ring-1 ring-zinc-200">
+                                  {visualSkillMeta[skill].label}
+                                </span>
+                                <span className="rounded bg-white px-1.5 py-0.5 text-violet-600 ring-1 ring-zinc-200">
+                                  {visualStyleMeta[style].label}
+                                </span>
+                                <span className="text-[10px] text-zinc-600">{demo.title}</span>
+                              </div>
+                              <p className="mt-1 text-[10px] leading-5 text-zinc-500">
+                                {demo.visualBrief?.concept || demo.caption}
+                              </p>
+                              {demo.visualBrief?.mustShow?.length ? (
+                                <p className="mt-0.5 text-[9px] leading-4 text-zinc-400">
+                                  必须出现：{demo.visualBrief.mustShow.join('、')}
+                                </p>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ) : null
+                )}
+              </div>
+            ) : (
+              <p className="mt-3 text-[11px] leading-5 text-zinc-400">
+                这份草稿没有演示，可直接跳到来源核对。
+              </p>
+            )}
+            <label className="mt-3 flex items-start gap-2 rounded-xl bg-zinc-50 p-3 text-[11px] leading-5 text-zinc-600">
+              <input
+                type="checkbox"
+                checked={visualConfirmed}
+                onChange={(event) => {
+                  setVisualConfirmed(event.target.checked);
+                  if (error) setError('');
+                }}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-violet-600"
+              />
+              我已查看全部视觉分镜，图和动画与本节讲解一致；没有把资料外参数画进去。
+            </label>
+          </section>
+
+          <section className="rounded-[22px] border border-zinc-200 bg-white p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
                 <h2 className="text-sm font-bold text-zinc-900">来源与核验</h2>
                 <p className="mt-1 text-[10px] leading-5 text-zinc-400">
                   确认最终稿前，请核对来源、引用和关键参数。
@@ -600,6 +704,10 @@ export function DraftPage() {
                   {lessonsWithoutCitations.length
                     ? `；${lessonsWithoutCitations.length} 节缺引用`
                     : '；每节都有引用'}
+                </p>
+                <p className={lowCoverage.length ? 'text-amber-700' : ''}>
+                  讲解段引用覆盖：
+                  {lowCoverage.length ? `${lowCoverage.length} 节未覆盖全部讲解段` : '全部覆盖'}
                 </p>
                 {autoCitationCount > 0 ? (
                   <p className="text-amber-700">

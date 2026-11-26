@@ -285,3 +285,28 @@ describe('auto citations', () => {
     expect(filled.citations.map((citation) => citation.sectionIndex).sort()).toEqual([0, 1]);
   });
 });
+
+describe('visual style selection', () => {
+  it('keeps a valid style and falls back by content type', () => {
+    expect(__testables.inferDemoStyle({ kind: 'process', style: 'storyboard' })).toBe('storyboard');
+    expect(__testables.inferDemoStyle({ kind: 'process', skill: 'layers' })).toBe('cutaway');
+    expect(__testables.inferDemoStyle({ kind: 'principle', skill: 'cause-effect' })).toBe(
+      'whiteboard'
+    );
+    expect(__testables.inferDemoStyle({ kind: 'process', skill: 'flow' })).toBe('technical-line');
+  });
+});
+
+describe('visual brief fallback', () => {
+  it('builds a usable brief when the model omits it', () => {
+    const brief = __testables.normalizeVisualBrief(
+      undefined,
+      { title: '层间贴合', caption: '展示贴合顺序' },
+      [{ title: '放卷' }, { title: '贴合' }]
+    );
+    expect(brief.concept).toBe('层间贴合');
+    expect(brief.mustShow).toEqual(['放卷', '贴合']);
+    expect(brief.mustNotShow.length).toBeGreaterThan(0);
+    expect(brief.altText).toContain('层间贴合');
+  });
+});

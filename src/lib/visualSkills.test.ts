@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveDemoSkill } from './visualSkills';
+import { resolveDemoSkill, resolveDemoStyle } from './visualSkills';
 import type { LessonDemo } from '@/types/learning';
 
 const step = { title: '步骤', detail: '说明', icon: 'circle' as const };
@@ -32,5 +32,37 @@ describe('resolveDemoSkill', () => {
     expect(
       resolveDemoSkill({ kind: 'principle', title: '为什么会这样', caption: '', steps: [step] })
     ).toBe('cause-effect');
+  });
+});
+
+describe('resolveDemoStyle', () => {
+  it('keeps a valid style and falls back by content type', () => {
+    expect(
+      resolveDemoStyle({
+        kind: 'process',
+        style: 'storyboard',
+        title: '流程',
+        caption: '',
+        steps: [step],
+      })
+    ).toBe('storyboard');
+    expect(
+      resolveDemoStyle({
+        kind: 'process',
+        skill: 'layers',
+        title: '膜层',
+        caption: '',
+        steps: [step],
+      })
+    ).toBe('cutaway');
+    expect(
+      resolveDemoStyle({
+        kind: 'principle',
+        skill: 'cause-effect',
+        title: '因果',
+        caption: '',
+        steps: [step],
+      })
+    ).toBe('whiteboard');
   });
 });

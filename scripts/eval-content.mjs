@@ -47,6 +47,20 @@ const report = courses.map((course) => {
     if (course.provenance?.sourceName && !lesson.citations?.length) {
       issues.push(`「${lesson.title}」参考了文档但没有原文引用`);
     }
+    if (course.provenance?.sourceName && lesson.citations?.length) {
+      const teaching = lesson.sections
+        .map((section, index) => ({ section, index }))
+        .filter(({ section }) => !/案例|练习/.test(section.heading));
+      const covered = new Set(
+        lesson.citations
+          .map((citation) => citation.sectionIndex)
+          .filter((index) => Number.isInteger(index))
+      );
+      const missing = teaching.filter(({ index }) => !covered.has(index));
+      if (missing.length) {
+        issues.push(`「${lesson.title}」有 ${missing.length} 个讲解段没有引用`);
+      }
+    }
     if (lesson.citations?.length) lessonsWithCitations += 1;
   }
   const text = [

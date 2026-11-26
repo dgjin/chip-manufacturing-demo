@@ -1,18 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
-import dotenv from 'dotenv';
 import mysql from 'mysql2/promise';
+import { config } from './config.js';
+import { createEmptyCard, fsrs, Rating } from 'ts-fsrs';
 import { getSessionMaxAge, hashPassword, verifyPassword } from './auth.js';
 import { runMigrations } from './migrations.js';
 import { decryptApiKey, encryptApiKey } from './modelConfig.js';
 
-dotenv.config();
-
-const databaseName = process.env.DB_NAME || 'zhixu_learning';
-if (!/^[A-Za-z0-9_]+$/.test(databaseName)) throw new Error('DB_NAME contains invalid characters');
+const databaseName = config.db.name;
 
 const connectionConfig = {
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT || 3306),
+  host: config.db.host,
+  port: config.db.port,
   timezone: 'Z',
   charset: 'utf8mb4',
 };
@@ -73,22 +71,24 @@ async function ensurePrimaryKey(table, columns) {
 }
 
 export async function initializeDatabase() {
-  const admin = await mysql.createConnection({
-    ...connectionConfig,
-    user: 'root',
-    password: process.env.DB_ROOT_PASSWORD || '',
-    multipleStatements: false,
-  });
-  await admin.query(
-    `CREATE DATABASE IF NOT EXISTS \`${databaseName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
-  );
-  await admin.end();
+  if (!config.db.skipCreate) {
+    const admin = await mysql.createConnection({
+      ...connectionConfig,
+      user: 'root',
+      password: config.db.rootPassword,
+      multipleStatements: false,
+    });
+    await admin.query(
+      `CREATE DATABASE IF NOT EXISTS \`${databaseName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+    );
+    await admin.end();
+  }
 
   pool = mysql.createPool({
     ...connectionConfig,
     database: databaseName,
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || process.env.DB_ROOT_PASSWORD || '',
+    user: config.db.user,
+    password: config.db.password || config.db.rootPassword,
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
@@ -208,7 +208,11 @@ export async function initializeDatabase() {
   await ensureColumn('learning_lessons', 'quiz_items_json', 'JSON NULL AFTER quiz_json');
   await ensureColumn('learning_lessons', 'objectives_json', 'JSON NULL AFTER quiz_items_json');
   await ensureColumn('learning_lessons', 'citations_json', 'JSON NULL AFTER objectives_json');
-  await ensureColumn('learning_lessons', 'content_version', 'INT NOT NULL DEFAULT 1 AFTER position');
+  await ensureColumn(
+    'learning_lessons',
+    'content_version',
+    'INT NOT NULL DEFAULT 1 AFTER position'
+  );
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS learning_lesson_progress (
@@ -276,6 +280,13 @@ export async function initializeDatabase() {
       lesson_id VARCHAR(120) NOT NULL,
       item_index INT NOT NULL,
       box TINYINT NOT NULL DEFAULT 1,
+      stability DOUBLE NULL,
+      difficulty DOUBLE NULL,
+      reps INT NOT NULL DEFAULT 0,
+      lapses INT NOT NULL DEFAULT 0,
+      state TINYINT NOT NULL DEFAULT 0,
+      scheduled_days INT NOT NULL DEFAULT 0,
+      last_review DATETIME(3) NULL,
       due_at DATETIME(3) NOT NULL,
       last_result TINYINT(1) NULL,
       updated_at DATETIME(3) NOT NULL,
@@ -289,6 +300,14 @@ export async function initializeDatabase() {
         REFERENCES learning_lessons (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureColumn('learning_review_items', 'stability', 'DOUBLE NULL');
+  await ensureColumn('learning_review_items', 'difficulty', 'DOUBLE NULL');
+  await ensureColumn('learning_review_items', 'reps', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('learning_review_items', 'lapses', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('learning_review_items', 'state', 'TINYINT NOT NULL DEFAULT 0');
+  await ensureColumn('learning_review_items', 'scheduled_days', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('learning_review_items', 'last_review', 'DATETIME(3) NULL');
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS learning_lesson_versions (
@@ -338,19 +357,47 @@ export async function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS learning_generation_jobs (
       id VARCHAR(36) PRIMARY KEY,
       user_id VARCHAR(36) NOT NULL,
+      type VARCHAR(20) NOT NULL DEFAULT 'generation',
       status VARCHAR(20) NOT NULL,
       stage VARCHAR(20) NOT NULL,
       completed INT NOT NULL DEFAULT 0,
       total INT NOT NULL DEFAULT 0,
+      input_json JSON NULL,
       course_json JSON NULL,
+      result_json JSON NULL,
       error TEXT NULL,
+      attempts INT NOT NULL DEFAULT 0,
+      max_attempts INT NOT NULL DEFAULT 3,
+      cancel_requested TINYINT(1) NOT NULL DEFAULT 0,
+      lease_until DATETIME(3) NULL,
+      worker_id VARCHAR(80) NULL,
+      next_run_at DATETIME(3) NULL,
       created_at DATETIME(3) NOT NULL,
       updated_at DATETIME(3) NOT NULL,
       INDEX idx_generation_jobs_user (user_id, created_at),
+      INDEX idx_generation_jobs_queue (status, next_run_at),
+      INDEX idx_generation_jobs_lease (status, lease_until),
       CONSTRAINT fk_generation_jobs_user FOREIGN KEY (user_id)
         REFERENCES learning_users (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+  await ensureColumn(
+    'learning_generation_jobs',
+    'type',
+    "VARCHAR(20) NOT NULL DEFAULT 'generation'"
+  );
+  await ensureColumn('learning_generation_jobs', 'input_json', 'JSON NULL');
+  await ensureColumn('learning_generation_jobs', 'result_json', 'JSON NULL');
+  await ensureColumn('learning_generation_jobs', 'attempts', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('learning_generation_jobs', 'max_attempts', 'INT NOT NULL DEFAULT 3');
+  await ensureColumn(
+    'learning_generation_jobs',
+    'cancel_requested',
+    'TINYINT(1) NOT NULL DEFAULT 0'
+  );
+  await ensureColumn('learning_generation_jobs', 'lease_until', 'DATETIME(3) NULL');
+  await ensureColumn('learning_generation_jobs', 'worker_id', 'VARCHAR(80) NULL');
+  await ensureColumn('learning_generation_jobs', 'next_run_at', 'DATETIME(3) NULL');
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS learning_meta (
@@ -362,6 +409,7 @@ export async function initializeDatabase() {
     "INSERT IGNORE INTO learning_meta (setting_key, setting_value) VALUES ('legacy_data_claimed', '0')"
   );
   await runMigrations(pool);
+  await pool.execute('DELETE FROM learning_rate_limits WHERE expires_at < ?', [new Date()]);
 }
 
 function getPool() {
@@ -878,7 +926,7 @@ export async function setLessonProgress(courseId, lessonId, completed, userId) {
   await touchPreference(courseId, userId);
 }
 
-const REVIEW_INTERVAL_DAYS = { 1: 1, 2: 3, 3: 7, 4: 21, 5: 45 };
+const reviewScheduler = fsrs();
 
 function lessonQuizItems(lessonRow) {
   const items = parseJson(lessonRow.quiz_items_json, null);
@@ -889,21 +937,59 @@ function lessonQuizItems(lessonRow) {
 
 async function scheduleReview({ courseId, lessonId, itemIndex, correct, userId }) {
   const [rows] = await getPool().execute(
-    'SELECT box FROM learning_review_items WHERE user_id = ? AND course_id = ? AND lesson_id = ? AND item_index = ?',
+    `SELECT box, due_at, stability, difficulty, reps, lapses, state, scheduled_days, last_review
+     FROM learning_review_items
+     WHERE user_id = ? AND course_id = ? AND lesson_id = ? AND item_index = ?`,
     [userId, courseId, lessonId, itemIndex]
   );
-  const previousBox = rows[0]?.box ?? 1;
-  const box = correct ? Math.min(previousBox + 1, 5) : 1;
-  const intervalDays = REVIEW_INTERVAL_DAYS[box] || 1;
-  const dueAt = new Date(Date.now() + intervalDays * 24 * 60 * 60 * 1000);
+  const previous = rows[0];
   const now = new Date();
+  const card = previous?.last_review
+    ? {
+        due: new Date(previous.due_at),
+        stability: Number(previous.stability) || 0,
+        difficulty: Number(previous.difficulty) || 0,
+        elapsed_days: 0,
+        scheduled_days: Number(previous.scheduled_days) || 0,
+        reps: Number(previous.reps) || 0,
+        lapses: Number(previous.lapses) || 0,
+        learning_steps: 0,
+        state: Number(previous.state) || 0,
+        last_review: new Date(previous.last_review),
+      }
+    : createEmptyCard(now);
+  const scheduling = reviewScheduler.repeat(card, now)[correct ? Rating.Good : Rating.Again];
+  const next = scheduling.card;
+  const previousBox = previous?.box ?? 1;
+  const box = correct ? Math.min(previousBox + 1, 5) : 1;
+  const dueAt = next.due;
   await getPool().execute(
     `INSERT INTO learning_review_items
-      (user_id, course_id, lesson_id, item_index, box, due_at, last_result, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE box = VALUES(box), due_at = VALUES(due_at),
+      (user_id, course_id, lesson_id, item_index, box, stability, difficulty, reps, lapses,
+       state, scheduled_days, last_review, due_at, last_result, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE box = VALUES(box), stability = VALUES(stability),
+       difficulty = VALUES(difficulty), reps = VALUES(reps), lapses = VALUES(lapses),
+       state = VALUES(state), scheduled_days = VALUES(scheduled_days),
+       last_review = VALUES(last_review), due_at = VALUES(due_at),
        last_result = VALUES(last_result), updated_at = VALUES(updated_at)`,
-    [userId, courseId, lessonId, itemIndex, box, dueAt, correct ? 1 : 0, now]
+    [
+      userId,
+      courseId,
+      lessonId,
+      itemIndex,
+      box,
+      next.stability,
+      next.difficulty,
+      next.reps,
+      next.lapses,
+      next.state,
+      next.scheduled_days,
+      next.last_review ?? now,
+      dueAt,
+      correct ? 1 : 0,
+      now,
+    ]
   );
   return dueAt;
 }
@@ -944,13 +1030,23 @@ export async function recordQuizAttempt(
       now,
     ]
   );
-  const dueAt = await scheduleReview({
-    courseId,
-    lessonId,
-    itemIndex,
-    correct,
-    userId,
-  });
+  let dueAt;
+  if (firstAttempt || source === 'review') {
+    dueAt = await scheduleReview({
+      courseId,
+      lessonId,
+      itemIndex,
+      correct,
+      userId,
+    });
+  } else {
+    const [reviewRows] = await getPool().execute(
+      `SELECT due_at FROM learning_review_items
+       WHERE user_id = ? AND course_id = ? AND lesson_id = ? AND item_index = ?`,
+      [userId, courseId, lessonId, itemIndex]
+    );
+    dueAt = reviewRows[0]?.due_at ? new Date(reviewRows[0].due_at) : null;
+  }
   await logLearningEvent(userId, 'quiz_attempted', {
     courseId,
     lessonId,
@@ -965,7 +1061,7 @@ export async function recordQuizAttempt(
     correctIndex: item.correctIndex,
     explanation: item.explanation || '',
     firstAttempt,
-    dueAt: dueAt.toISOString(),
+    ...(dueAt ? { dueAt: dueAt.toISOString() } : {}),
   };
 }
 
@@ -1002,6 +1098,9 @@ export async function getDueReviews(userId, limit = 12) {
       objectiveIndex: Number.isInteger(item.objectiveIndex) ? item.objectiveIndex : 0,
       objectives: parseJson(row.objectives_json, undefined),
       box: row.box,
+      reps: Number(row.reps) || 0,
+      state: Number(row.state) || 0,
+      scheduledDays: Number(row.scheduled_days) || 0,
       dueAt: isoDate(row.due_at),
     });
   }
@@ -1250,47 +1349,54 @@ function generationJobFromRow(row) {
   if (!row) return null;
   return {
     id: row.id,
+    userId: row.user_id,
+    type: row.type || 'generation',
     status: row.status,
     stage: row.stage,
     completed: row.completed,
     total: row.total,
+    attempts: Number(row.attempts) || 0,
+    cancelRequested: Boolean(row.cancel_requested),
     ...(row.error ? { error: row.error } : {}),
     ...(row.course_json ? { course: parseJson(row.course_json, undefined) } : {}),
+    ...(row.result_json ? { result: parseJson(row.result_json, undefined) } : {}),
   };
 }
 
-export async function createGenerationJobRecord({ id, userId }) {
+export async function createBackgroundJob({ userId, type, input, stage = 'outline' }) {
+  const id = randomUUID();
   const now = new Date();
   await getPool().execute(
     `INSERT INTO learning_generation_jobs
-      (id, user_id, status, stage, completed, total, created_at, updated_at)
-     VALUES (?, ?, 'queued', 'outline', 0, 0, ?, ?)`,
-    [id, userId, now, now]
+      (id, user_id, type, status, stage, completed, total, input_json, attempts,
+       max_attempts, cancel_requested, next_run_at, created_at, updated_at)
+     VALUES (?, ?, ?, 'queued', ?, 0, 0, ?, 0, 3, 0, ?, ?, ?)`,
+    [id, userId, type, stage, JSON.stringify(input), now, now, now]
   );
+  return id;
 }
 
 export async function updateGenerationJobRecord(id, patch) {
   const assignments = [];
   const values = [];
-  if (patch.status) {
-    assignments.push('status = ?');
-    values.push(patch.status);
-  }
-  if (patch.stage) {
-    assignments.push('stage = ?');
-    values.push(patch.stage);
-  }
-  if (Number.isInteger(patch.completed)) {
-    assignments.push('completed = ?');
-    values.push(patch.completed);
-  }
-  if (Number.isInteger(patch.total)) {
-    assignments.push('total = ?');
-    values.push(patch.total);
+  for (const [key, column] of [
+    ['status', 'status'],
+    ['stage', 'stage'],
+    ['completed', 'completed'],
+    ['total', 'total'],
+  ]) {
+    if (key in patch) {
+      assignments.push(`${column} = ?`);
+      values.push(patch[key]);
+    }
   }
   if ('course' in patch) {
     assignments.push('course_json = ?');
     values.push(patch.course ? JSON.stringify(patch.course) : null);
+  }
+  if ('result' in patch) {
+    assignments.push('result_json = ?');
+    values.push(patch.result ? JSON.stringify(patch.result) : null);
   }
   if ('error' in patch) {
     assignments.push('error = ?');
@@ -1313,20 +1419,357 @@ export async function getGenerationJobRecord(id, userId) {
   return generationJobFromRow(rows[0]);
 }
 
+export async function claimNextJob(
+  workerId,
+  leaseMs = 10 * 60 * 1000,
+  types = ['generation', 'refinement', 'visual']
+) {
+  const allowedTypes = types.filter((type) =>
+    ['generation', 'refinement', 'visual'].includes(type)
+  );
+  if (!allowedTypes.length) return null;
+  const placeholders = allowedTypes.map(() => '?').join(', ');
+  const connection = await getPool().getConnection();
+  const now = new Date();
+  const leaseUntil = new Date(now.getTime() + leaseMs);
+  try {
+    await connection.beginTransaction();
+    await connection.execute(
+      `UPDATE learning_generation_jobs
+       SET status = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'queued' END,
+           worker_id = NULL, lease_until = NULL,
+           next_run_at = ?, error = 'worker lease expired', updated_at = ?
+       WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)`,
+      [now, now, now]
+    );
+    const [rows] = await connection.execute(
+      `SELECT * FROM learning_generation_jobs
+       WHERE status = 'queued' AND cancel_requested = 0 AND input_json IS NOT NULL
+         AND type IN (${placeholders})
+         AND (next_run_at IS NULL OR next_run_at <= ?)
+       ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      [...allowedTypes, now]
+    );
+    const row = rows[0];
+    if (!row) {
+      await connection.commit();
+      return null;
+    }
+    await connection.execute(
+      `UPDATE learning_generation_jobs
+       SET status = 'running', worker_id = ?, lease_until = ?, attempts = attempts + 1,
+           cancel_requested = 0, error = NULL, heartbeat_at = ?, updated_at = ?
+       WHERE id = ?`,
+      [workerId, leaseUntil, now, now, row.id]
+    );
+    await connection.commit();
+    return {
+      ...generationJobFromRow(row),
+      status: 'running',
+      workerId,
+      attempts: Number(row.attempts) + 1,
+      input: parseJson(row.input_json, null),
+    };
+  } catch (error) {
+    await connection.rollback().catch(() => {});
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function heartbeatJob(id, workerId, leaseMs = 10 * 60 * 1000) {
+  await getPool().execute(
+    `UPDATE learning_generation_jobs
+     SET lease_until = ?, heartbeat_at = ?, updated_at = ?
+     WHERE id = ? AND worker_id = ? AND status = 'running'`,
+    [new Date(Date.now() + leaseMs), new Date(), new Date(), id, workerId]
+  );
+}
+
+export async function isJobCancelled(id) {
+  const [rows] = await getPool().execute(
+    'SELECT cancel_requested, status FROM learning_generation_jobs WHERE id = ?',
+    [id]
+  );
+  return Boolean(rows[0]?.cancel_requested) || rows[0]?.status === 'cancelled';
+}
+
+export async function completeJob(id, workerId, { course, result, total }) {
+  const now = new Date();
+  await getPool().execute(
+    `UPDATE learning_generation_jobs
+     SET status = 'completed', stage = 'done', completed = ?, total = ?,
+         course_json = ?, result_json = ?, error = NULL, lease_until = NULL,
+         worker_id = NULL, heartbeat_at = NULL, updated_at = ?
+     WHERE id = ? AND worker_id = ? AND status = 'running'`,
+    [
+      total,
+      total,
+      course ? JSON.stringify(course) : null,
+      result ? JSON.stringify(result) : null,
+      now,
+      id,
+      workerId,
+    ]
+  );
+}
+
+export async function failJob(id, workerId, message, { retryable = true } = {}) {
+  const now = new Date();
+  const [rows] = await getPool().execute(
+    `SELECT attempts, max_attempts FROM learning_generation_jobs
+     WHERE id = ? AND worker_id = ? AND status = 'running'`,
+    [id, workerId]
+  );
+  const row = rows[0];
+  if (!row) return;
+  const shouldRetry = retryable && Number(row.attempts) < Number(row.max_attempts);
+  await getPool().execute(
+    `UPDATE learning_generation_jobs
+     SET status = ?, error = ?, next_run_at = ?, lease_until = NULL, worker_id = NULL,
+         heartbeat_at = NULL, updated_at = ?
+     WHERE id = ? AND worker_id = ? AND status = 'running'`,
+    [
+      shouldRetry ? 'queued' : 'failed',
+      String(message).slice(0, 1000),
+      shouldRetry ? new Date(now.getTime() + 5000 * Number(row.attempts)) : null,
+      now,
+      id,
+      workerId,
+    ]
+  );
+}
+
+export async function markJobCancelled(id, workerId) {
+  await getPool().execute(
+    `UPDATE learning_generation_jobs
+     SET status = 'cancelled', lease_until = NULL, worker_id = NULL, heartbeat_at = NULL,
+         updated_at = ?
+     WHERE id = ? AND worker_id = ? AND status = 'running'`,
+    [new Date(), id, workerId]
+  );
+}
+
+export async function cancelBackgroundJob(id, userId) {
+  await getPool().execute(
+    `UPDATE learning_generation_jobs
+     SET cancel_requested = 1,
+         status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+         updated_at = ?
+     WHERE id = ? AND user_id = ? AND status IN ('queued', 'running')`,
+    [new Date(), id, userId]
+  );
+  return getGenerationJobRecord(id, userId);
+}
+
+export async function getUserProfile(userId) {
+  const [rows] = await getPool().execute(
+    'SELECT id, display_name FROM learning_users WHERE id = ?',
+    [userId]
+  );
+  return rows[0] ? { id: rows[0].id, displayName: rows[0].display_name } : null;
+}
+
 export async function markInterruptedGenerationJobs() {
   const now = new Date();
   await getPool().execute(
     `UPDATE learning_generation_jobs
-     SET status = 'failed', error = ?, updated_at = ?
-     WHERE status IN ('queued', 'running')`,
-    ['服务重启，生成中断，请重新生成', now]
+     SET status = 'queued', worker_id = NULL, lease_until = NULL,
+         next_run_at = ?, updated_at = ?
+     WHERE status = 'running'`,
+    [now, now]
   );
-  await getPool().execute(
-    'DELETE FROM learning_generation_jobs WHERE created_at < ?',
-    [new Date(Date.now() - 24 * 60 * 60 * 1000)]
-  );
+  await getPool().execute('DELETE FROM learning_generation_jobs WHERE created_at < ?', [
+    new Date(Date.now() - 24 * 60 * 60 * 1000),
+  ]);
 }
 
 export async function closeDatabase() {
   if (pool) await pool.end();
+}
+
+export async function consumeRateLimit({ bucketKey, windowMs, max, now = new Date() }) {
+  const connection = await getPool().getConnection();
+  const resetAt = new Date(now.getTime() + windowMs);
+  try {
+    await connection.beginTransaction();
+    await connection.execute(
+      `INSERT IGNORE INTO learning_rate_limits (bucket_key, count, window_start, expires_at)
+       VALUES (?, 0, ?, ?)`,
+      [bucketKey, now, resetAt]
+    );
+    const [rows] = await connection.execute(
+      `SELECT count, expires_at FROM learning_rate_limits
+       WHERE bucket_key = ? FOR UPDATE`,
+      [bucketKey]
+    );
+    const row = rows[0];
+    if (!row || new Date(row.expires_at) <= now) {
+      await connection.execute(
+        `UPDATE learning_rate_limits
+         SET count = 1, window_start = ?, expires_at = ? WHERE bucket_key = ?`,
+        [now, resetAt, bucketKey]
+      );
+      await connection.commit();
+      return { allowed: true, remaining: Math.max(0, max - 1) };
+    }
+    const count = Number(row.count) + 1;
+    if (count > max) {
+      await connection.commit();
+      return {
+        allowed: false,
+        retryAfter: Math.max(1, Math.ceil((new Date(row.expires_at) - now) / 1000)),
+      };
+    }
+    await connection.execute('UPDATE learning_rate_limits SET count = ? WHERE bucket_key = ?', [
+      count,
+      bucketKey,
+    ]);
+    await connection.commit();
+    return { allowed: true, remaining: Math.max(0, max - count) };
+  } catch (error) {
+    await connection.rollback().catch(() => {});
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function getLearningGraph(userId) {
+  const courses = await getLearningState(userId);
+  const [attemptRows] = await getPool().execute(
+    `SELECT a.course_id, a.lesson_id, COUNT(*) AS attempts, SUM(a.correct) AS correct
+     FROM learning_quiz_attempts a
+     JOIN (
+       SELECT course_id, lesson_id, item_index, MIN(id) AS first_id
+       FROM learning_quiz_attempts WHERE user_id = ?
+       GROUP BY course_id, lesson_id, item_index
+     ) first ON first.first_id = a.id
+     WHERE a.user_id = ?
+     GROUP BY a.course_id, a.lesson_id`,
+    [userId, userId]
+  );
+  const [reviewRows] = await getPool().execute(
+    `SELECT course_id, lesson_id, COUNT(*) AS due
+     FROM learning_review_items
+     WHERE user_id = ? AND due_at <= ? GROUP BY course_id, lesson_id`,
+    [userId, new Date()]
+  );
+  const attemptMap = new Map(
+    attemptRows.map((row) => [
+      `${row.course_id}|${row.lesson_id}`,
+      { attempts: Number(row.attempts) || 0, correct: Number(row.correct) || 0 },
+    ])
+  );
+  const reviewMap = new Map(
+    reviewRows.map((row) => [`${row.course_id}|${row.lesson_id}`, Number(row.due) || 0])
+  );
+  const graphCourses = courses.map((course) => {
+    const completed = new Set(course.completedLessonIds);
+    const lessons = course.lessons.map((lesson, index) => {
+      const evidence = attemptMap.get(`${course.id}|${lesson.id}`) ?? { attempts: 0, correct: 0 };
+      const mastery =
+        evidence.attempts > 0
+          ? Math.round((evidence.correct / evidence.attempts) * 100)
+          : completed.has(lesson.id)
+            ? 60
+            : 0;
+      const status = completed.has(lesson.id)
+        ? 'completed'
+        : evidence.attempts > 0 || course.lastLessonId === lesson.id
+          ? 'in_progress'
+          : 'not_started';
+      return {
+        id: lesson.id,
+        title: lesson.title,
+        status,
+        mastery,
+        attempts: evidence.attempts,
+        correct: evidence.correct,
+        dueReviews: reviewMap.get(`${course.id}|${lesson.id}`) ?? 0,
+        prerequisiteId: index > 0 ? course.lessons[index - 1].id : null,
+      };
+    });
+    const done = lessons.filter((lesson) => lesson.status === 'completed').length;
+    return {
+      id: course.id,
+      title: course.title,
+      category: course.category,
+      progress: lessons.length ? Math.round((done / lessons.length) * 100) : 0,
+      lessons,
+    };
+  });
+  const allLessons = graphCourses.flatMap((course) => course.lessons);
+  return {
+    courses: graphCourses,
+    totals: {
+      courses: graphCourses.length,
+      lessons: allLessons.length,
+      completed: allLessons.filter((lesson) => lesson.status === 'completed').length,
+      mastered: allLessons.filter((lesson) => lesson.mastery >= 80).length,
+      dueReviews: allLessons.reduce((sum, lesson) => sum + lesson.dueReviews, 0),
+    },
+  };
+}
+
+export async function getLearningEffect(userId) {
+  const courses = await getLearningState(userId);
+  const [placementRows] = await getPool().execute(
+    `SELECT payload_json, created_at FROM learning_events
+     WHERE user_id = ? AND event_type = 'placement_completed'
+     ORDER BY created_at DESC`,
+    [userId]
+  );
+  const [attemptRows] = await getPool().execute(
+    `SELECT a.course_id, COUNT(*) AS attempts, AVG(a.correct) AS rate
+     FROM learning_quiz_attempts a
+     JOIN (
+       SELECT course_id, lesson_id, item_index, MIN(id) AS first_id
+       FROM learning_quiz_attempts WHERE user_id = ?
+       GROUP BY course_id, lesson_id, item_index
+     ) first ON first.first_id = a.id
+     WHERE a.user_id = ?
+     GROUP BY a.course_id`,
+    [userId, userId]
+  );
+  const placementMap = new Map();
+  for (const row of placementRows) {
+    const payload = parseJson(row.payload_json, {});
+    if (!payload?.courseId || placementMap.has(payload.courseId)) continue;
+    const score = Number(payload.score) || 0;
+    const total = Number(payload.total) || 0;
+    placementMap.set(payload.courseId, {
+      score,
+      total,
+      rate: total ? score / total : 0,
+      at: isoDate(row.created_at),
+    });
+  }
+  const attemptMap = new Map(
+    attemptRows.map((row) => [
+      row.course_id,
+      { attempts: Number(row.attempts) || 0, accuracy: Number(row.rate) || 0 },
+    ])
+  );
+  return courses
+    .map((course) => {
+      const placement = placementMap.get(course.id) ?? null;
+      const attempt = attemptMap.get(course.id) ?? { attempts: 0, accuracy: 0 };
+      return {
+        courseId: course.id,
+        title: course.title,
+        placement,
+        attempts: attempt.attempts,
+        accuracy: attempt.accuracy,
+        delta: placement && attempt.attempts ? attempt.accuracy - placement.rate : null,
+      };
+    })
+    .filter((item) => item.placement || item.attempts > 0)
+    .sort((a, b) => (b.placement?.at || '').localeCompare(a.placement?.at || ''));
+}
+
+export async function pingDatabase() {
+  await getPool().query('SELECT 1');
+  return true;
 }

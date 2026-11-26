@@ -19,12 +19,9 @@ describe('isPrivateIp', () => {
     expect(isPrivateIp(address)).toBe(true);
   });
 
-  it.each(['8.8.8.8', '1.1.1.1', '2001:4860:4860::8888'])(
-    'treats %s as public',
-    (address) => {
-      expect(isPrivateIp(address)).toBe(false);
-    }
-  );
+  it.each(['8.8.8.8', '1.1.1.1', '2001:4860:4860::8888'])('treats %s as public', (address) => {
+    expect(isPrivateIp(address)).toBe(false);
+  });
 });
 
 describe('assertSafeModelEndpoint', () => {

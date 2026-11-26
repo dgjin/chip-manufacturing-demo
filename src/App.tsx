@@ -10,6 +10,7 @@ import { AuthProvider } from '@/context/AuthContext';
 import { LearningProvider } from '@/context/LearningContext';
 import { AuthPage } from '@/pages/AuthPage';
 import { DraftPage } from '@/pages/DraftPage';
+import { PlacementPage } from '@/pages/PlacementPage';
 
 function App() {
   return (
@@ -22,6 +23,7 @@ function App() {
               <Route path="/auth" element={<AuthPage />} />
               <Route path="/library" element={<LibraryPage />} />
               <Route path="/learn/:courseId/:lessonId" element={<LearnPage />} />
+              <Route path="/placement/:courseId" element={<PlacementPage />} />
               <Route path="/progress" element={<ProgressPage />} />
               <Route path="/review" element={<ReviewPage />} />
               <Route path="/draft" element={<DraftPage />} />

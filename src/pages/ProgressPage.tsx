@@ -12,16 +12,20 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { CourseArtwork } from '@/components/learning/CourseArtwork';
+import { LearningEffectCard } from '@/components/learning/LearningEffectCard';
+import { LearningMap } from '@/components/learning/LearningMap';
 import { useAuth } from '@/context/AuthContext';
 import { useLearning } from '@/context/LearningContext';
 import { getContinueLesson, getCourseProgress } from '@/lib/learning';
 import { learningApi } from '@/lib/learningApi';
-import type { LearningAnalytics } from '@/types/learning';
+import type { LearningAnalytics, LearningEffectCourse, LearningGraph } from '@/types/learning';
 
 export function ProgressPage() {
   const { courses } = useLearning();
   const { user } = useAuth();
   const [analytics, setAnalytics] = useState<LearningAnalytics | null>(null);
+  const [graph, setGraph] = useState<LearningGraph | null>(null);
+  const [effect, setEffect] = useState<LearningEffectCourse[]>([]);
 
   useEffect(() => {
     if (!user) return;
@@ -33,6 +37,22 @@ export function ProgressPage() {
       })
       .catch(() => {
         if (!cancelled) setAnalytics(null);
+      });
+    learningApi
+      .getGraph()
+      .then((value) => {
+        if (!cancelled) setGraph(value);
+      })
+      .catch(() => {
+        if (!cancelled) setGraph(null);
+      });
+    learningApi
+      .getEffect()
+      .then((value) => {
+        if (!cancelled) setEffect(value);
+      })
+      .catch(() => {
+        if (!cancelled) setEffect([]);
       });
     return () => {
       cancelled = true;
@@ -216,6 +236,9 @@ export function ProgressPage() {
       </section>
 
       <div className="mt-8 grid gap-7 lg:grid-cols-[1.45fr_1fr]">
+        {graph ? <LearningMap graph={graph} /> : null}
+        <LearningEffectCard effect={effect} />
+
         <section className="rounded-[22px] border border-zinc-200 bg-white p-5 sm:p-6">
           <div className="mb-5 flex items-center justify-between">
             <div>

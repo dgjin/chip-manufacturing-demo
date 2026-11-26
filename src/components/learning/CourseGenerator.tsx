@@ -73,6 +73,8 @@ export function CourseGenerator() {
   const [sourcePublisher, setSourcePublisher] = useState('');
   const [sourcePublishedAt, setSourcePublishedAt] = useState('');
   const [sourceAcknowledged, setSourceAcknowledged] = useState(false);
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [fetchingUrl, setFetchingUrl] = useState(false);
   const [documentUploading, setDocumentUploading] = useState(false);
 
   useEffect(() => {
@@ -107,6 +109,7 @@ export function CourseGenerator() {
   }, []);
 
   const resetSourceMetadata = () => {
+    setSourceUrl('');
     setSourceType('');
     setSourcePublisher('');
     setSourcePublishedAt('');
@@ -150,6 +153,24 @@ export function CourseGenerator() {
     resetSourceMetadata();
     setError('');
     if (documentInputRef.current) documentInputRef.current.value = '';
+  };
+
+  const fetchSourceUrl = async () => {
+    if (!sourceUrl.trim()) {
+      setError('先粘贴公开资料的网页地址');
+      return;
+    }
+    setFetchingUrl(true);
+    setError('');
+    try {
+      const document = await aiApi.fetchWebSource(sourceUrl.trim());
+      setSourceDocument(document);
+      resetSourceMetadata();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '网页抓取失败，请重试');
+    } finally {
+      setFetchingUrl(false);
+    }
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -417,6 +438,28 @@ export function CourseGenerator() {
                 {documentUploading ? '正在提取文字…' : sourceDocument ? '更换文档' : '选择文档'}
               </button>
             </div>
+            <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+              <input
+                value={sourceUrl}
+                onChange={(event) => setSourceUrl(event.target.value)}
+                maxLength={2000}
+                placeholder="或粘贴公开资料 URL（http/https）"
+                aria-label="公开资料网页地址"
+                className="h-10 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 text-xs outline-none placeholder:text-zinc-300 focus:border-violet-400"
+              />
+              <button
+                type="button"
+                onClick={() => void fetchSourceUrl()}
+                disabled={fetchingUrl || documentUploading || generating}
+                className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[11px] font-semibold text-zinc-600 hover:border-violet-300 hover:text-violet-700 disabled:opacity-50"
+              >
+                {fetchingUrl ? '抓取中…' : '抓取网页'}
+              </button>
+            </div>
+            <p className="mt-1.5 text-[10px] leading-5 text-zinc-400">
+              只抓取公开 HTML/纯文本，仍要填写来源类型与出版方；不要用需要登录的内网页面。
+            </p>
+
             {sourceDocument && (
               <>
                 <div

@@ -23,3 +23,8 @@ describe('validateMigrations', () => {
     expect(() => validateMigrations([{ version: 2, name: 'empty', statements: [] }])).toThrow();
   });
 });
+
+it('accepts a versioned up() migration', () => {
+  const result = validateMigrations([{ version: 2, name: 'heartbeat', up: async () => undefined }]);
+  expect(result.map((item) => item.version)).toEqual([2]);
+});

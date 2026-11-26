@@ -9,3 +9,4 @@ dist-ssr
 .data/
 tsconfig.app.tsbuildinfo
 tsconfig.tsbuildinfo
+!.env.example

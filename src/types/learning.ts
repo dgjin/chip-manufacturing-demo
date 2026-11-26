@@ -19,6 +19,7 @@ export interface LessonQuiz {
   options: string[];
   correctIndex: number;
   explanation: string;
+  hint?: string;
   objectiveIndex?: number;
 }
 
@@ -40,6 +41,47 @@ export interface LessonVersionSummary {
   quizCount: number;
 }
 
+export type LearningNodeStatus = 'completed' | 'in_progress' | 'not_started';
+
+export interface LearningGraphLesson {
+  id: string;
+  title: string;
+  status: LearningNodeStatus;
+  mastery: number;
+  attempts: number;
+  correct: number;
+  dueReviews: number;
+  prerequisiteId: string | null;
+}
+
+export interface LearningGraphCourse {
+  id: string;
+  title: string;
+  category: string;
+  progress: number;
+  lessons: LearningGraphLesson[];
+}
+
+export interface LearningEffectCourse {
+  courseId: string;
+  title: string;
+  placement: { score: number; total: number; rate: number; at: string } | null;
+  attempts: number;
+  accuracy: number;
+  delta: number | null;
+}
+
+export interface LearningGraph {
+  courses: LearningGraphCourse[];
+  totals: {
+    courses: number;
+    lessons: number;
+    completed: number;
+    mastered: number;
+    dueReviews: number;
+  };
+}
+
 export interface LearningAnalytics {
   attempts: number;
   correct: number;
@@ -48,6 +90,14 @@ export interface LearningAnalytics {
   dueReviews: number;
   completedLessons: number;
   attemptsLast7Days: number;
+}
+
+export interface VisualRenderResult {
+  fileName: string;
+  url: string;
+  cached: boolean;
+  durationMs?: number;
+  frames?: number;
 }
 
 export interface QuizAttemptResult {
@@ -71,6 +121,9 @@ export interface ReviewItem {
   objectiveIndex?: number;
   objectives?: string[];
   box: number;
+  reps?: number;
+  state?: number;
+  scheduledDays?: number;
   dueAt: string;
 }
 
@@ -132,6 +185,22 @@ export interface LessonCitation {
   auto?: boolean;
 }
 
+export const visualStyleOptions = [
+  'technical-line',
+  'whiteboard',
+  'cutaway',
+  'storyboard',
+] as const;
+
+export type VisualStyle = (typeof visualStyleOptions)[number];
+
+export interface VisualBrief {
+  concept: string;
+  mustShow: string[];
+  mustNotShow: string[];
+  altText: string;
+}
+
 export type VisualSkill =
   | 'flow'
   | 'timeline'
@@ -146,10 +215,18 @@ export type VisualSkill =
 export interface LessonDemo {
   kind: DemoKind;
   skill?: VisualSkill;
+  style?: VisualStyle;
+  visualBrief?: VisualBrief;
   title: string;
   caption: string;
   steps: LessonDemoStep[];
 }
+
+export type LessonBlock =
+  | { type: 'explanation'; heading: string; content: string }
+  | { type: 'case'; heading: string; content: string }
+  | { type: 'exercise'; heading: string; content: string }
+  | { type: 'animation'; demoIndexes: number[] };
 
 export interface Lesson {
   id: string;
@@ -164,6 +241,8 @@ export interface Lesson {
   demos?: LessonDemo[];
   objectives?: string[];
   citations?: LessonCitation[];
+  blocks?: LessonBlock[];
+  prerequisites?: string[];
   contentVersion?: number;
   quiz: LessonQuiz;
   quizItems?: LessonQuiz[];
@@ -245,16 +324,20 @@ export interface ExtractedDocument {
 }
 
 export type GenerationStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-export type GenerationStage = 'outline' | 'lessons' | 'saving' | 'done';
+export type GenerationStage = 'outline' | 'lessons' | 'saving' | 'rendering' | 'done';
 
 export interface GenerationJob {
   id: string;
+  type?: 'generation' | 'refinement' | 'visual';
   status: GenerationStatus;
   stage: GenerationStage;
   completed: number;
   total: number;
+  attempts?: number;
+  cancelRequested?: boolean;
   error?: string;
   course?: Course;
+  result?: VisualRenderResult;
 }
 
 export interface GenerateCourseInput {

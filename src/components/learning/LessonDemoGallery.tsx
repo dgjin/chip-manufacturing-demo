@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Film, Pause, Play, RotateCcw } from 'lucide-react';
 import { DemoSkillDiagram } from '@/components/learning/DemoSkillDiagram';
-import { resolveDemoSkill, visualSkillMeta } from '@/lib/visualSkills';
-import type { LessonDemo } from '@/types/learning';
+import {
+  resolveDemoSkill,
+  resolveDemoStyle,
+  visualSkillMeta,
+  visualStyleMeta,
+} from '@/lib/visualSkills';
+import { aiApi } from '@/lib/learningApi';
+import { visualStyleOptions } from '@/types/learning';
+import type { LessonDemo, VisualRenderResult, VisualStyle } from '@/types/learning';
 
 const STEP_MS = 4200;
 
@@ -16,6 +23,11 @@ export function LessonDemoGallery({ demos }: { demos: LessonDemo[] }) {
   const [activeStep, setActiveStep] = useState(0);
   const [restartKey, setRestartKey] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [styleOverride, setStyleOverride] = useState<VisualStyle | null>(null);
+  const [threeD, setThreeD] = useState(false);
+  const [rendering, setRendering] = useState(false);
+  const [renderResult, setRenderResult] = useState<VisualRenderResult | null>(null);
+  const [renderError, setRenderError] = useState('');
   const [reducedMotion] = useState(
     () =>
       typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -26,6 +38,8 @@ export function LessonDemoGallery({ demos }: { demos: LessonDemo[] }) {
   const step = steps[activeStep] ?? steps[0];
   const skill = resolveDemoSkill(demo);
   const skillMeta = visualSkillMeta[skill];
+  const style = styleOverride ?? resolveDemoStyle(demo);
+  const styleMeta = visualStyleMeta[style];
 
   useEffect(() => {
     if (!playing || reducedMotion || steps.length < 2) return;
@@ -43,6 +57,8 @@ export function LessonDemoGallery({ demos }: { demos: LessonDemo[] }) {
 
   const selectDemo = (index: number) => {
     setActiveDemo(index);
+    setStyleOverride(null);
+    setThreeD(false);
     setActiveStep(0);
     setRestartKey((key) => key + 1);
     setPlaying(true);
@@ -52,6 +68,36 @@ export function LessonDemoGallery({ demos }: { demos: LessonDemo[] }) {
     setActiveStep(((index % steps.length) + steps.length) % steps.length);
     setRestartKey((key) => key + 1);
     setPlaying(true);
+  };
+
+  const renderVideo = async () => {
+    setRendering(true);
+    setRenderError('');
+    setRenderResult(null);
+    try {
+      const jobId = await aiApi.startVisualRender({
+        ...demo,
+        skill,
+        style,
+      });
+      const started = Date.now();
+      while (Date.now() - started < 120_000) {
+        const job = await aiApi.getVisualJob(jobId);
+        if (job.status === 'completed' && job.result) {
+          setRenderResult(job.result);
+          return;
+        }
+        if (job.status === 'failed' || job.status === 'cancelled') {
+          throw new Error(job.error || '视频渲染失败，请稍后重试');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+      throw new Error('视频渲染超时，请稍后重试');
+    } catch (error) {
+      setRenderError(error instanceof Error ? error.message : '视频渲染失败，请稍后重试');
+    } finally {
+      setRendering(false);
+    }
   };
 
   return (
@@ -159,7 +205,40 @@ export function LessonDemoGallery({ demos }: { demos: LessonDemo[] }) {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {skill === 'layers' || skill === 'anatomy' ? (
+            <button
+              type="button"
+              onClick={() => setThreeD((value) => !value)}
+              aria-pressed={threeD}
+              className="flex h-9 items-center gap-1.5 rounded-lg border border-white/10 px-3 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              {threeD ? '平面剖面' : '3D 剖面'}
+            </button>
+          ) : null}
+          <label htmlFor="demo-style" className="sr-only">
+            演示风格
+          </label>
+          <select
+            id="demo-style"
+            value={style}
+            onChange={(event) => setStyleOverride(event.target.value as VisualStyle)}
+            className="h-9 rounded-lg border border-white/10 bg-[#0d1526] px-2 text-[11px] text-slate-300 outline-none focus:border-cyan-300/50"
+          >
+            {visualStyleOptions.map((option) => (
+              <option key={option} value={option}>
+                {visualStyleMeta[option].label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => void renderVideo()}
+            disabled={rendering}
+            className="flex h-9 items-center gap-1.5 rounded-lg border border-white/10 px-3 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50"
+          >
+            {rendering ? '渲染中…' : '导出视频'}
+          </button>
           <button
             type="button"
             onClick={() => setPlaying((value) => !value)}
@@ -184,6 +263,29 @@ export function LessonDemoGallery({ demos }: { demos: LessonDemo[] }) {
           </button>
         </div>
       </div>
+
+      {renderError ? (
+        <p className="border-b border-red-400/20 bg-red-500/10 px-5 py-2 text-[11px] text-red-200 sm:px-6">
+          {renderError}
+        </p>
+      ) : null}
+      {renderResult ? (
+        <p className="border-b border-emerald-400/20 bg-emerald-500/10 px-5 py-2 text-[11px] text-emerald-200 sm:px-6">
+          视频已生成（
+          {renderResult.cached
+            ? '命中缓存'
+            : `${Math.round((renderResult.durationMs || 0) / 1000)} 秒`}
+          ）。
+          <a
+            href={renderResult.url}
+            target="_blank"
+            rel="noreferrer"
+            className="ml-2 font-semibold text-white underline underline-offset-2"
+          >
+            打开视频
+          </a>
+        </p>
+      ) : null}
 
       {demos.length > 1 && (
         <div className="flex gap-2 border-b border-white/10 px-5 py-3 sm:px-6" role="tablist">
@@ -292,17 +394,19 @@ export function LessonDemoGallery({ demos }: { demos: LessonDemo[] }) {
               {String(activeStep + 1).padStart(2, '0')} / {String(steps.length).padStart(2, '0')}
             </span>
             <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[9px] font-semibold normal-case tracking-normal text-slate-300">
-              {skillMeta.label}
+              {skillMeta.label} · {styleMeta.label}
             </span>
           </div>
 
           <div className="relative z-10 mt-4 w-full px-1">
             <DemoSkillDiagram
               skill={skill}
-              kind={kind}
+              style={style}
               steps={steps}
               activeStep={activeStep}
               onSelectStep={goToStep}
+              ariaLabel={demo.visualBrief?.altText || demo.caption}
+              threeD={threeD}
             />
           </div>
 

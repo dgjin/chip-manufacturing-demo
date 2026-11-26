@@ -5,7 +5,10 @@ import type {
   GenerateCourseInput,
   GenerationJob,
   LearningAnalytics,
+  LearningEffectCourse,
+  LearningGraph,
   Lesson,
+  LessonDemo,
   LessonVersionSummary,
   ModelConfig,
   ModelConfigInput,
@@ -13,6 +16,7 @@ import type {
   QuizAttemptResult,
   ReviewItem,
   User,
+  VisualRenderResult,
 } from '@/types/learning';
 
 interface ApiRequestOptions {
@@ -88,6 +92,36 @@ export const aiApi = {
 
   testConfig() {
     return request<{ ok: boolean; model: string }>('/api/ai/config/test', { method: 'POST' });
+  },
+
+  async fetchWebSource(url: string) {
+    const result = await request<{ document: ExtractedDocument }>('/api/ai/documents/fetch-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+    return result.document;
+  },
+
+  async startVisualRender(demo: LessonDemo) {
+    const result = await request<{ jobId: string }>('/api/ai/visuals/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ demo }),
+    });
+    return result.jobId;
+  },
+
+  async getVisualJob(jobId: string) {
+    const result = await request<{ job: GenerationJob }>(
+      `/api/ai/visuals/jobs/${encodeURIComponent(jobId)}`
+    );
+    return result.job;
+  },
+
+  async renderDemoVisual(demo: LessonDemo) {
+    return request<VisualRenderResult>('/api/ai/visuals/render', {
+      method: 'POST',
+      body: JSON.stringify({ demo }),
+    });
   },
 
   async extractDocument(file: File) {
@@ -222,7 +256,7 @@ export const learningApi = {
   },
 
   logEvent(
-    type: 'lesson_viewed' | 'demo_played' | 'review_started',
+    type: 'lesson_viewed' | 'demo_played' | 'review_started' | 'placement_completed',
     payload: Record<string, unknown>
   ) {
     return request<void>('/api/learning/events', {
@@ -234,6 +268,16 @@ export const learningApi = {
   async getAnalytics() {
     const result = await request<{ analytics: LearningAnalytics }>('/api/learning/analytics');
     return result.analytics;
+  },
+
+  async getGraph() {
+    const result = await request<{ graph: LearningGraph }>('/api/learning/graph');
+    return result.graph;
+  },
+
+  async getEffect() {
+    const result = await request<{ effect: LearningEffectCourse[] }>('/api/learning/effect');
+    return result.effect;
   },
 
   resetProgress(courseId: string, firstLessonId?: string) {

@@ -7,6 +7,7 @@ const icons = ['book', 'cpu', 'brain', 'camera', 'chart', 'languages', 'coffee']
 const lessonTypes = ['概念学习', '互动实践', '知识测验'];
 const difficulties = ['入门', '进阶', '挑战'];
 const demoKinds = ['principle', 'process'];
+const demoStyles = ['technical-line', 'whiteboard', 'cutaway', 'storyboard'];
 const demoSkills = [
   'flow',
   'timeline',
@@ -18,6 +19,44 @@ const demoSkills = [
   'wave',
   'anatomy',
 ];
+
+function inferDemoStyle(demo, skill = inferDemoSkill(demo)) {
+  if (demoStyles.includes(demo?.style)) return demo.style;
+  const text = `${demo?.title || ''}${demo?.caption || ''}${(demo?.steps || [])
+    .map((step) => `${step?.title || ''}${step?.detail || ''}`)
+    .join('')}`;
+  if (skill === 'layers' || skill === 'anatomy') return 'cutaway';
+  if (/案例|历史|故事|演变|对比|分类/.test(text)) return 'storyboard';
+  if (skill === 'cause-effect' || skill === 'wave' || demo?.kind === 'principle') {
+    return 'whiteboard';
+  }
+  return 'technical-line';
+}
+
+function normalizeVisualBrief(brief, demo, steps) {
+  const concept = cleanString(brief?.concept, 120) || cleanString(demo.title, 40);
+  const mustShow = (Array.isArray(brief?.mustShow) ? brief.mustShow : [])
+    .map((item) => cleanString(item, 80))
+    .filter(Boolean)
+    .slice(0, 4);
+  const mustNotShow = (Array.isArray(brief?.mustNotShow) ? brief.mustNotShow : [])
+    .map((item) => cleanString(item, 100))
+    .filter(Boolean)
+    .slice(0, 2);
+  return {
+    concept,
+    mustShow: mustShow.length
+      ? mustShow
+      : steps
+          .map((step) => step.title)
+          .filter(Boolean)
+          .slice(0, 3),
+    mustNotShow: mustNotShow.length ? mustNotShow : ['不要添加资料未出现的参数、设备或企业数据'],
+    altText:
+      cleanString(brief?.altText, 300) ||
+      `${concept}：${cleanString(demo.caption, 120) || '按步骤展示概念与过程。'}`,
+  };
+}
 
 function inferDemoSkill(demo) {
   if (demoSkills.includes(demo?.skill)) return demo.skill;
@@ -371,11 +410,12 @@ function lessonPrompt(input, outline, meta, index, sourceChunks = []) {
     '3. 最后写“动手练习与自检”：给出任务、步骤和完成标准，让读者能立刻做一遍。',
     '4. 讲解段禁止出现“请你观察/请列出/请思考/试着……”这类任务句；练习只放在最后一段。',
     '5. 各段标题必须具体，不能都叫“核心概念”，也不得重复。',
-    '6. 另写 demos：固定 2 个可逐帧播放的动画脚本。kind="principle" 用 3–4 步讲清本节原理（输入/条件 → 发生了什么 → 结果）；kind="process" 用 4–6 步走完本节对应的生产过程或操作流程。每个演示必须再给 skill，从 flow/timeline/layers/cycle/cause-effect/compare/hierarchy/wave/anatomy 中选一个：有先后顺序用 flow 或 timeline；有层、膜、界面、剖面用 layers 或 anatomy；有循环用 cycle；有对比用 compare；有分类/层级用 hierarchy；有波动、光路、信号用 wave；有因果链用 cause-effect。process 一般用 flow/layers/timeline，principle 一般用 cause-effect/wave/layers/cycle。',
+    '6. 另写 demos：固定 2 个可逐帧播放的动画脚本。kind="principle" 用 3–4 步讲清本节原理（输入/条件 → 发生了什么 → 结果）；kind="process" 用 4–6 步走完本节对应的生产过程或操作流程。每个演示必须再给 skill，从 flow/timeline/layers/cycle/cause-effect/compare/hierarchy/wave/anatomy 中选一个：有先后顺序用 flow 或 timeline；有层、膜、界面、剖面用 layers 或 anatomy；有循环用 cycle；有对比用 compare；有分类/层级用 hierarchy；有波动、光路、信号用 wave；有因果链用 cause-effect。process 一般用 flow/layers/timeline，principle 一般用 cause-effect/wave/layers/cycle。每个演示还要给 style：工程线稿 technical-line（流程/工序）、白板 whiteboard（原理/因果）、剖面/等距 cutaway（膜层/结构）、故事板 storyboard（案例/历史/对比）。',
     input.sourceDocument
       ? `7. 每个演示步骤：title 2–12 字，detail 15–100 字讲清这一步，value 只能填资料里出现的参数（≤24 字），icon 只能从 ${demoIcons.join(', ')} 中选；没有资料依据就省略 value。演示标题 4–20 字，演示说明 20–100 字。`
       : `7. 每个演示步骤：title 2–12 字，detail 15–100 字讲清这一步，不要编造具体参数，value 可省略，icon 只能从 ${demoIcons.join(', ')} 中选；演示标题 4–20 字，演示说明 20–100 字。`,
-    '8. 给本节写 2–4 条学习目标（objectives），每条 15–40 字，必须写成可检验的“能做什么”；再写 3–5 道测验（quizItems），覆盖这些目标。每道题用 objectiveIndex 指向目标下标，四个选项要有明确对错，解析说明正确项依据和每个干扰项错在哪里。',
+    '7.5 每个演示必须给 visualBrief：concept 一句话说明这张图/动画要讲什么；mustShow 2–4 条必须出现的结构、节点或判断；mustNotShow 1–2 条不能出现的编造、错误标签或资料外参数；altText 20–120 字，供无法观看动画的人阅读。',
+    '8. 给本节写 2–4 条学习目标（objectives），每条 15–40 字，必须写成可检验的“能做什么”；再写 3–5 道测验（quizItems），覆盖这些目标。每道题用 objectiveIndex 指向目标下标，四个选项要有明确对错，解析说明正确项依据和每个干扰项错在哪里；再给 hint，一句 15–80 字、不直接给答案的提示（选填但建议）。',
     input.sourceDocument
       ? '9. 必须另写 citations：2–4 条，sourceId 用片段编号，quote 必须逐字摘自对应片段（不要改写、不要跨段拼接）；sectionIndex 必填，指向它所支撑的 sections 下标。claim 选填但建议写：从本节正文中逐字复制一句被该原文支撑的结论，不要改写。每个讲解段至少有一条引用。没有资料依据的结论不要写。'
       : '9. 没有外部资料时不要输出 citations。',
@@ -399,6 +439,13 @@ function lessonPrompt(input, outline, meta, index, sourceChunks = []) {
         {
           kind: 'principle',
           skill: 'cause-effect',
+          style: 'whiteboard',
+          visualBrief: {
+            concept: '这个演示要讲清的核心机制',
+            mustShow: ['必须出现的结构或条件', '必须出现的结果'],
+            mustNotShow: ['不要添加资料未出现的参数'],
+            altText: '20–120 字，描述画面和关键步骤',
+          },
           title: '原理演示标题',
           caption: '20–100 字说明这个演示在讲什么',
           steps: [
@@ -413,6 +460,13 @@ function lessonPrompt(input, outline, meta, index, sourceChunks = []) {
         {
           kind: 'process',
           skill: 'flow',
+          style: 'technical-line',
+          visualBrief: {
+            concept: '这个流程演示要讲清的工序变化',
+            mustShow: ['必须出现的工序节点', '关键参数或判断'],
+            mustNotShow: ['不要把专利实施例写成行业标准'],
+            altText: '20–120 字，描述流程画面和关键步骤',
+          },
           title: '生产过程标题',
           caption: '20–100 字说明这个流程',
           steps: [
@@ -523,14 +577,14 @@ function normalizedCitationText(value) {
   return typeof value === 'string'
     ? value
         .replace(/\s+/g, '')
-        .replace(/[，。；：、（）()【】\[\]“”"'']/g, '')
+        .replace(/[，。；：、（）()【】“”"'']/g, '')
         .replace(/[~～]/g, '～')
         .replace(/[—–-]/g, '-')
         .trim()
     : '';
 }
 
-function citationIssues(citations, sourceChunks, sections = [], lessonText = '') {
+function citationIssues(citations, sourceChunks, sections = [], _lessonText = '') {
   if (!sourceChunks.length) return [];
   if (!Array.isArray(citations) || citations.length < 2 || citations.length > 4) {
     return ['参考资料课程需要 2–4 条逐字引用'];
@@ -792,6 +846,24 @@ function lessonIssues(payload, sourceChunks = []) {
   return issues;
 }
 
+function lessonBlockType(heading) {
+  if (/案例/.test(heading)) return 'case';
+  if (/练习|自检/.test(heading)) return 'exercise';
+  return 'explanation';
+}
+
+function buildLessonBlocks(lesson) {
+  const blocks = lesson.sections.map((section) => ({
+    type: lessonBlockType(section.heading),
+    heading: section.heading,
+    content: section.content,
+  }));
+  if (lesson.demos.length) {
+    blocks.push({ type: 'animation', demoIndexes: lesson.demos.map((_, index) => index) });
+  }
+  return blocks;
+}
+
 function normalizeLesson(payload, meta, sourceChunks = []) {
   const objectives = (Array.isArray(payload.objectives) ? payload.objectives : [])
     .map((objective) => cleanString(objective, 80))
@@ -805,12 +877,13 @@ function normalizeLesson(payload, meta, sourceChunks = []) {
       ),
       correctIndex: Number.isInteger(quiz.correctIndex) ? quiz.correctIndex : 0,
       explanation: cleanString(quiz.explanation, 3000),
+      hint: cleanString(quiz.hint, 200),
       objectiveIndex:
         Number.isInteger(quiz.objectiveIndex) && quiz.objectiveIndex >= 0
           ? Math.min(quiz.objectiveIndex, Math.max(objectives.length - 1, 0))
           : 0,
     }));
-  return {
+  const normalized = {
     title: cleanString(payload.title, 200) || meta.title,
     duration:
       Number.isInteger(payload.duration) && payload.duration >= 5 && payload.duration <= 20
@@ -827,22 +900,27 @@ function normalizeLesson(payload, meta, sourceChunks = []) {
     demos: (Array.isArray(payload.demos) ? payload.demos : [])
       .filter((demo) => demo && typeof demo === 'object' && !Array.isArray(demo))
       .map((demo) => {
+        const kind = demoKinds.includes(demo.kind) ? demo.kind : 'principle';
+        const skill = inferDemoSkill(demo);
+        const steps = (Array.isArray(demo.steps) ? demo.steps : [])
+          .filter((step) => step && typeof step === 'object' && !Array.isArray(step))
+          .map((step) => {
+            const stepValue = cleanString(step.value, 24);
+            return {
+              title: cleanString(step.title, 20),
+              detail: cleanString(step.detail, 160),
+              ...(stepValue ? { value: stepValue } : {}),
+              icon: demoIcons.includes(step.icon) ? step.icon : 'circle',
+            };
+          });
         return {
-          kind: demoKinds.includes(demo.kind) ? demo.kind : 'principle',
-          skill: inferDemoSkill(demo),
+          kind,
+          skill,
+          style: inferDemoStyle({ ...demo, kind }, skill),
+          visualBrief: normalizeVisualBrief(demo.visualBrief, demo, steps),
           title: cleanString(demo.title, 40),
           caption: cleanString(demo.caption, 120),
-          steps: (Array.isArray(demo.steps) ? demo.steps : [])
-            .filter((step) => step && typeof step === 'object' && !Array.isArray(step))
-            .map((step) => {
-              const stepValue = cleanString(step.value, 24);
-              return {
-                title: cleanString(step.title, 20),
-                detail: cleanString(step.detail, 160),
-                ...(stepValue ? { value: stepValue } : {}),
-                icon: demoIcons.includes(step.icon) ? step.icon : 'circle',
-              };
-            }),
+          steps,
         };
       })
       .sort((a, b) => demoKinds.indexOf(a.kind) - demoKinds.indexOf(b.kind)),
@@ -857,6 +935,7 @@ function normalizeLesson(payload, meta, sourceChunks = []) {
     quizItems,
     quiz: quizItems[0],
   };
+  return { ...normalized, blocks: buildLessonBlocks(normalized) };
 }
 
 function normalizeSections(value) {
@@ -1126,8 +1205,8 @@ async function generateLesson(config, input, outline, meta, index, signal) {
     { role: 'user', content: lessonPrompt(input, outline, meta, index, sourceChunks) },
   ];
   let lastIssues = [];
+  let payload = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    let payload;
     try {
       payload = await requestJson(
         config,
@@ -1158,7 +1237,7 @@ async function generateLesson(config, input, outline, meta, index, signal) {
       }
     }
   }
-  const autoFilled = autoFillCitations(payload, sourceChunks);
+  const autoFilled = payload ? autoFillCitations(payload, sourceChunks) : null;
   if (autoFilled) {
     const autoIssues = lessonIssues(autoFilled, sourceChunks);
     if (!autoIssues.length) return normalizeLesson(autoFilled, meta, sourceChunks);
@@ -1189,7 +1268,7 @@ function revisionPrompt(course, lesson, instruction) {
     `用户要求：${instruction || '在不改变主题的前提下，把讲解和案例写得更具体、更容易照着做。'}`,
     '现有内容（仅供参考，不要照抄）：',
     JSON.stringify(current),
-    '修订要求：保留本节主题和难度；重新写完整内容，不要输出修改说明；保持 4–5 段（2–3 段讲解 + 案例演示 + 动手练习）、2 段动画脚本（原理 3–4 步、生产过程 4–6 步）、3–5 道测验、2–4 条学习目标；字数与引用要求同课程生成。每个演示必须给 skill，从 flow/timeline/layers/cycle/cause-effect/compare/hierarchy/wave/anatomy 中按内容选一个。',
+    '修订要求：保留本节主题和难度；重新写完整内容，不要输出修改说明；保持 4–5 段（2–3 段讲解 + 案例演示 + 动手练习）、2 段动画脚本（原理 3–4 步、生产过程 4–6 步）、3–5 道测验、2–4 条学习目标；字数与引用要求同课程生成。每个演示必须给 skill，从 flow/timeline/layers/cycle/cause-effect/compare/hierarchy/wave/anatomy 中按内容选一个；再给 style（technical-line / whiteboard / cutaway / storyboard）和 visualBrief（concept/mustShow/mustNotShow/altText）。',
     '如果用户要求更简单、更深入或换案例，请真正改变讲解深度和例子，而不是只换措辞。',
     '不要输出 citations。只输出一个 JSON 对象，不使用 Markdown 代码块：',
     JSON.stringify({
@@ -1210,6 +1289,13 @@ function revisionPrompt(course, lesson, instruction) {
         {
           kind: 'principle',
           skill: 'cause-effect',
+          style: 'whiteboard',
+          visualBrief: {
+            concept: '这个演示要讲清的核心机制',
+            mustShow: ['必须出现的结构或条件', '必须出现的结果'],
+            mustNotShow: ['不要添加资料未出现的参数'],
+            altText: '20–120 字，描述画面和关键步骤',
+          },
           title: '原理演示标题',
           caption: '20–100 字说明',
           steps: [
@@ -1221,6 +1307,13 @@ function revisionPrompt(course, lesson, instruction) {
         {
           kind: 'process',
           skill: 'flow',
+          style: 'technical-line',
+          visualBrief: {
+            concept: '这个流程演示要讲清的工序变化',
+            mustShow: ['必须出现的工序节点', '关键参数或判断'],
+            mustNotShow: ['不要把专利实施例写成行业标准'],
+            altText: '20–120 字，描述流程画面和关键步骤',
+          },
           title: '生产过程标题',
           caption: '20–100 字说明',
           steps: [
@@ -1378,7 +1471,11 @@ function assembleCourse(outline, lessons, input, user, config) {
     difficulty: input.difficulty,
     accent: outline.accent,
     icon: outline.icon,
-    lessons: lessons.map((lesson, index) => ({ id: `${id}-lesson-${index + 1}`, ...lesson })),
+    lessons: lessons.map((lesson, index) => ({
+      id: `${id}-lesson-${index + 1}`,
+      ...lesson,
+      prerequisites: index > 0 ? [`${id}-lesson-${index}`] : [],
+    })),
     createdAt: now,
     updatedAt: now,
     favorite: false,
@@ -1441,7 +1538,10 @@ export const __testables = {
   citationIssues,
   autoFillCitations,
   demoSkills,
+  demoStyles,
   inferDemoSkill,
+  normalizeVisualBrief,
+  inferDemoStyle,
   demoIssues,
   lessonIssues,
   normalizeCitations,
