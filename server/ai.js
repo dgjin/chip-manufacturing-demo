@@ -1579,6 +1579,32 @@ export async function testModel(config) {
   );
 }
 
+// 生成课自动挂模拟：只按主题关键词挂已知模型，避免模型自由发挥出不存在的模型名
+const SIMULATION_RULES = [
+  {
+    pattern: /离子注入|注入机|掺杂|结深|束流/i,
+    simulation: { model: 'implant-profile', title: '拖一拖：能量、剂量、倾角怎么改变结深' },
+  },
+  {
+    pattern: /保护膜|剥离力|压敏胶|涂布|熟化/i,
+    simulation: { model: 'adhesive-peel', title: '拖一拖：涂布量和熟化时间怎么决定剥离力' },
+  },
+];
+
+export function attachSimulations(course) {
+  if (!course?.lessons?.length) return course;
+  let attached = 0;
+  const lessons = course.lessons.map((lesson) => {
+    if (lesson.simulation || attached >= 2) return lesson;
+    const text = `${lesson.title} ${lesson.intro || ''}`;
+    const rule = SIMULATION_RULES.find((item) => item.pattern.test(text));
+    if (!rule) return lesson;
+    attached += 1;
+    return { ...lesson, simulation: rule.simulation };
+  });
+  return { ...course, lessons };
+}
+
 export async function generateCourse(config, input, user, { signal, onProgress } = {}) {
   onProgress?.({ stage: 'outline', completed: 0, total: 0 });
   const outline = await generateOutline(config, input, signal);
@@ -1595,10 +1621,11 @@ export async function generateCourse(config, input, user, { signal, onProgress }
     completed: outline.lessons.length,
     total: outline.lessons.length,
   });
-  return assembleCourse(outline, lessons, input, user, config);
+  return attachSimulations(assembleCourse(outline, lessons, input, user, config));
 }
 
 export const __testables = {
+  attachSimulations,
   buildSourceChunks,
   citationIssues,
   autoFillCitations,

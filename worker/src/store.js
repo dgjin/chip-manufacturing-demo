@@ -433,8 +433,8 @@ function courseStatements(db, course, ownerId) {
           `INSERT INTO learning_lessons
             (id, course_id, position, title, duration, type, intro, example, sections_json,
              key_points_json, quiz_json, quiz_items_json, objectives_json, citations_json,
-             media_json, demos_json, content_version)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+             media_json, demos_json, simulation_json, content_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
         )
         .bind(
           lesson.id,
@@ -452,7 +452,8 @@ function courseStatements(db, course, ownerId) {
           lesson.objectives ? JSON.stringify(lesson.objectives) : null,
           lesson.citations ? JSON.stringify(lesson.citations) : null,
           lesson.media ? JSON.stringify(lesson.media) : null,
-          lesson.demos ? JSON.stringify(lesson.demos) : null
+          lesson.demos ? JSON.stringify(lesson.demos) : null,
+          lesson.simulation ? JSON.stringify(lesson.simulation) : null
         )
     );
   });

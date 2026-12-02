@@ -765,8 +765,8 @@ async function writeCourse(connection, course, ownerId) {
   for (const [index, lesson] of course.lessons.entries()) {
     await connection.execute(
       `INSERT INTO learning_lessons
-        (id, course_id, position, title, duration, type, intro, example, sections_json, key_points_json, quiz_json, quiz_items_json, objectives_json, citations_json, media_json, demos_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, course_id, position, title, duration, type, intro, example, sections_json, key_points_json, quiz_json, quiz_items_json, objectives_json, citations_json, media_json, demos_json, simulation_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         lesson.id,
         course.id,
@@ -784,6 +784,7 @@ async function writeCourse(connection, course, ownerId) {
         lesson.citations ? JSON.stringify(lesson.citations) : null,
         lesson.media ? JSON.stringify(lesson.media) : null,
         lesson.demos ? JSON.stringify(lesson.demos) : null,
+        lesson.simulation ? JSON.stringify(lesson.simulation) : null,
       ]
     );
   }

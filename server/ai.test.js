@@ -464,3 +464,40 @@ describe('technical topics need a source', () => {
     expect(result.strictSource).toBe(true);
   });
 });
+
+describe('attachSimulations', () => {
+  const base = {
+    lessons: [
+      { id: 'a', title: '离子注入机的基本组成', intro: '讲设备' },
+      { id: 'b', title: '保护膜的涂布与熟化', intro: '讲工艺' },
+      { id: 'c', title: '课程总结', intro: '回顾' },
+    ],
+  };
+
+  it('attaches known models by topic keywords', () => {
+    const course = __testables.attachSimulations(base);
+    expect(course.lessons[0].simulation.model).toBe('implant-profile');
+    expect(course.lessons[1].simulation.model).toBe('adhesive-peel');
+    expect(course.lessons[2].simulation).toBeUndefined();
+  });
+
+  it('attaches at most two simulations per course', () => {
+    const many = {
+      lessons: [
+        { id: '1', title: '离子注入一', intro: '' },
+        { id: '2', title: '离子注入二', intro: '' },
+        { id: '3', title: '离子注入三', intro: '' },
+      ],
+    };
+    const course = __testables.attachSimulations(many);
+    expect(course.lessons.filter((lesson) => lesson.simulation)).toHaveLength(2);
+  });
+
+  it('keeps an existing simulation untouched', () => {
+    const existing = {
+      lessons: [{ id: 'x', title: '离子注入', intro: '', simulation: { model: 'adhesive-peel' } }],
+    };
+    const course = __testables.attachSimulations(existing);
+    expect(course.lessons[0].simulation.model).toBe('adhesive-peel');
+  });
+});
