@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { HttpError } from './db.js';
+import { HttpError } from './errors.js';
 import { assertSafeModelEndpoint } from './network.js';
+import { auditLesson, EXPERT_RULES, qualityBriefing } from './courseQuality.js';
+import { looksTechnical, REQUIRED_SOURCE_MESSAGE } from './topicRules.js';
 
 const accents = ['violet', 'blue', 'orange', 'green', 'rose', 'cyan'];
 const icons = ['book', 'cpu', 'brain', 'camera', 'chart', 'languages', 'coffee'];
@@ -80,10 +82,9 @@ const sourceTypes = [
   '论文/研究报告',
   '专利/技术文献',
   '企业工艺文件',
+  '网络公开资料',
   '其他',
 ];
-const technicalTopicPattern =
-  /制造|工艺|材料|半导体|芯片|晶圆|偏光片|显示|电池|化工|医药|医疗|临床|法律|合规|安全|金融|投资|设备|参数|标准|检测|实验|工程|结构|电路|算法|航空|汽车|能源/i;
 
 const demoIcons = [
   'sun',
@@ -146,12 +147,11 @@ export function validateCourseInput(body) {
   if (!topic || topic.length > 200 || category.length > 100 || prompt.length > 4000) {
     throw new HttpError(400, '请检查学习主题、类别和补充要求的长度');
   }
-  const technicalTopic = technicalTopicPattern.test(`${topic} ${category}`);
-  if (!sourceDocument && technicalTopic) {
-    throw new HttpError(
-      400,
-      '这个主题属于技术/工艺类，需要先上传权威资料并填写来源类型与出版方；没有来源时不生成，以免编造参数和结论。'
-    );
+  const technicalTopic = looksTechnical(topic, category);
+  // research=true 表示用户允许 AI 先联网检索资料；是否真的检索由后台任务决定
+  const research = body?.research === true;
+  if (!sourceDocument && technicalTopic && !research) {
+    throw new HttpError(400, REQUIRED_SOURCE_MESSAGE);
   }
   if (
     !difficulties.includes(difficulty) ||
@@ -176,12 +176,13 @@ export function validateCourseInput(body) {
       typeof sourceDocument.publisher !== 'string' ||
       sourceDocument.publisher.trim().length < 2 ||
       sourceDocument.publisher.trim().length > 120 ||
-      (sourceDocument.publishedAt !== undefined &&
-        (typeof sourceDocument.publishedAt !== 'string' || sourceDocument.publishedAt.length > 40))
+      typeof sourceDocument.publishedAt !== 'string' ||
+      !sourceDocument.publishedAt.trim() ||
+      sourceDocument.publishedAt.length > 40
     ) {
       throw new HttpError(
         400,
-        '导入资料无效：请重新上传，并填写资料类型、发布机构/出版社（2–120 字）'
+        '导入资料无效：请重新上传，并填写资料类型、发布机构/出版社（2–120 字）与发布年份/版本'
       );
     }
   }
@@ -192,6 +193,7 @@ export function validateCourseInput(body) {
     lessonCount,
     prompt,
     strictSource: Boolean(sourceDocument),
+    allowWebResearch: technicalTopic && research && !sourceDocument,
     ...(sourceDocument
       ? {
           sourceDocument: {
@@ -199,9 +201,7 @@ export function validateCourseInput(body) {
             text: sourceDocument.text.trim(),
             type: sourceDocument.type,
             publisher: sourceDocument.publisher.trim(),
-            ...(sourceDocument.publishedAt
-              ? { publishedAt: sourceDocument.publishedAt.trim() }
-              : {}),
+            publishedAt: sourceDocument.publishedAt.trim(),
           },
         }
       : {}),
@@ -261,6 +261,7 @@ async function requestChat(
     if (error.name === 'TimeoutError' || error.name === 'AbortError') {
       throw new HttpError(504, '模型服务响应超时，请稍后重试或更换模型');
     }
+    console.error('model_request_failed', error.name, error.message, endpoint);
     throw new HttpError(502, '无法连接模型服务，请检查接口地址和网络');
   }
 
@@ -405,7 +406,9 @@ function lessonPrompt(input, outline, meta, index, sourceChunks = []) {
           .join('\n\n')}`
       : '',
     '这一节必须写成可以直接阅读、照着复现的完整内容，不允许写成提纲或任务清单：',
-    '1. 先用 2–3 段具体讲解把原理、工序或方法讲透。讲解要出现材料/设备/工序名称、可量化的参数范围、判断标准与常见失效模式；不确定的数值写“典型值/约”。',
+    input.sourceDocument
+      ? '1. 先用 3 段具体讲解把原理、工序或方法讲透（有资料时固定 3 段，每段对应一个引用或一处推断标注）。讲解要出现材料/设备/工序名称、可量化的参数范围、判断标准与常见失效模式；不确定的数值写“典型值/约”。'
+      : '1. 先用 2–3 段具体讲解把原理、工序或方法讲透。讲解要出现材料/设备/工序名称、可量化的参数范围、判断标准与常见失效模式；不确定的数值写“典型值/约”。',
     '2. 再写一段标题以“案例演示：”开头的完整案例：场景 → 目标或异常 → 3–6 个操作步骤及参数 → 观察到的数据 → 判断与处理 → 结果和复盘。用“某产线/某型号”的典型示例表述，不要虚构可核查的企业与客户数据；每个步骤单独一行（JSON 字符串内用 \\n 转义），方便读者照着走。',
     '3. 最后写“动手练习与自检”：给出任务、步骤和完成标准，让读者能立刻做一遍。',
     '4. 讲解段禁止出现“请你观察/请列出/请思考/试着……”这类任务句；练习只放在最后一段。',
@@ -417,9 +420,11 @@ function lessonPrompt(input, outline, meta, index, sourceChunks = []) {
     '7.5 每个演示必须给 visualBrief：concept 一句话说明这张图/动画要讲什么；mustShow 2–4 条必须出现的结构、节点或判断；mustNotShow 1–2 条不能出现的编造、错误标签或资料外参数；altText 20–120 字，供无法观看动画的人阅读。',
     '8. 给本节写 2–4 条学习目标（objectives），每条 15–40 字，必须写成可检验的“能做什么”；再写 3–5 道测验（quizItems），覆盖这些目标。每道题用 objectiveIndex 指向目标下标，四个选项要有明确对错，解析说明正确项依据和每个干扰项错在哪里；再给 hint，一句 15–80 字、不直接给答案的提示（选填但建议）。',
     input.sourceDocument
-      ? '9. 必须另写 citations：2–4 条，sourceId 用片段编号，quote 必须逐字摘自对应片段（不要改写、不要跨段拼接）；sectionIndex 必填，指向它所支撑的 sections 下标。claim 选填但建议写：从本节正文中逐字复制一句被该原文支撑的结论，不要改写。每个讲解段至少有一条引用。没有资料依据的结论不要写。'
+      ? '9. 必须另写 citations：2–4 条，sourceId 用片段编号，quote 必须逐字摘自对应片段（不要改写、不要跨段拼接）；sectionIndex 必填，指向它所支撑的 sections 下标。claim 选填但建议写：从本节正文中逐字复制一句被该原文支撑的结论，不要改写。规则是“二选一”：每个讲解段要么配一条逐字引用，要么在本段末尾写明「（属推断/典型值，以资料或规格书为准）」。两样都没有的讲解段会被判不合格。没有资料依据的结论不要写。'
       : '9. 没有外部资料时不要输出 citations。',
     '字数要求：导引 120–200 字；每个讲解段 350–650 字；案例演示 400–700 字（按步骤分行）；动手练习 150–280 字；example 200–350 字（换一个场景，用本节方法做出判断）。',
+    '10. 精编标准（逐条满足，写完后自己对照一遍）：',
+    ...EXPERT_RULES.map((rule) => `   - ${rule}`),
     '只输出一个 JSON 对象，不使用 Markdown 代码块，不输出解释文字：',
     JSON.stringify({
       title: '章节标题（与课程结构一致）',
@@ -584,6 +589,13 @@ function normalizedCitationText(value) {
     : '';
 }
 
+// 凯世通那类精编课的写法：讲解段要么有逐字引用，要么写明「属推断/典型值」。
+const DISCLOSURE_PATTERN = /(属推断|典型值|典型|约\s*\d|常见|量级|以.{0,10}为准)/;
+
+function hasDisclosure(text) {
+  return DISCLOSURE_PATTERN.test(String(text || ''));
+}
+
 function citationIssues(citations, sourceChunks, sections = [], _lessonText = '') {
   if (!sourceChunks.length) return [];
   if (!Array.isArray(citations) || citations.length < 2 || citations.length > 4) {
@@ -618,7 +630,9 @@ function citationIssues(citations, sourceChunks, sections = [], _lessonText = ''
   if (valid < 2) issues.push('至少需要 2 条可核对引用');
   for (const section of teachingSections) {
     const sectionIndex = sections.indexOf(section);
-    if (!covered.has(sectionIndex)) issues.push(`讲解段「${section.heading}」没有引用`);
+    if (covered.has(sectionIndex)) continue;
+    if (hasDisclosure(section.content)) continue;
+    issues.push(`讲解段「${section.heading}」既没有逐字引用，也没有标注推断口径`);
   }
   if (citations.length > 4) issues.push('引用不超过 4 条');
   return issues;
@@ -767,8 +781,10 @@ function lessonIssues(payload, sourceChunks = []) {
     (section) => section.heading && !/案例|练习/.test(section.heading)
   );
   if (teaching.length < 2) issues.push('讲解段落少于 2 段');
-  if (sourceChunks.length && teaching.length !== 2) {
-    issues.push('引用资料的课程每节需 2 段讲解（便于逐段引用），不要写第 3 段讲解');
+  if (sourceChunks.length && teaching.length !== 3) {
+    issues.push(
+      `引用资料的课程每节需 3 段讲解（现在 ${teaching.length} 段）：每段要么逐字引用，要么标注推断口径`
+    );
   }
   for (const section of teaching) {
     if (section.content.length < 260) {
@@ -1196,6 +1212,17 @@ async function repairCitationSet(config, payload, sourceChunks, issues, signal) 
   return { ...payload, citations: repaired.citations };
 }
 
+function qualityGate(normalized, hasSource) {
+  const audit = auditLesson(normalized, { hasSource });
+  if (audit.blocking.length) return { blocking: audit.blocking, style: audit.style };
+  if (audit.style.length) {
+    console.warn(
+      `lesson_style_warnings ${normalized?.title || ''}：${audit.style.slice(0, 3).join('；')}`
+    );
+  }
+  return { blocking: [], style: audit.style };
+}
+
 async function generateLesson(config, input, outline, meta, index, signal) {
   const sourceChunks = input.sourceDocument
     ? buildSourceChunks(input.sourceDocument.text, meta)
@@ -1227,21 +1254,38 @@ async function generateLesson(config, input, outline, meta, index, signal) {
       continue;
     }
     lastIssues = lessonIssues(payload, sourceChunks);
-    if (!lastIssues.length) return normalizeLesson(payload, meta, sourceChunks);
+    if (!lastIssues.length) {
+      const normalized = normalizeLesson(payload, meta, sourceChunks);
+      const gate = qualityGate(normalized, Boolean(input.sourceDocument));
+      if (!gate.blocking.length) return normalized;
+      lastIssues = [...gate.blocking, ...gate.style.slice(0, 3)];
+    }
     if (lastIssues.some((issue) => /引用|quote|sectionIndex|citations/.test(issue))) {
       const repaired = await repairCitationSet(config, payload, sourceChunks, lastIssues, signal);
       if (repaired) {
         const repairedIssues = lessonIssues(repaired, sourceChunks);
-        if (!repairedIssues.length) return normalizeLesson(repaired, meta, sourceChunks);
-        lastIssues = repairedIssues;
+        if (!repairedIssues.length) {
+          const normalized = normalizeLesson(repaired, meta, sourceChunks);
+          const gate = qualityGate(normalized, Boolean(input.sourceDocument));
+          if (!gate.blocking.length) return normalized;
+          lastIssues = [...gate.blocking, ...gate.style.slice(0, 3)];
+        } else {
+          lastIssues = repairedIssues;
+        }
       }
     }
   }
   const autoFilled = payload ? autoFillCitations(payload, sourceChunks) : null;
   if (autoFilled) {
     const autoIssues = lessonIssues(autoFilled, sourceChunks);
-    if (!autoIssues.length) return normalizeLesson(autoFilled, meta, sourceChunks);
-    lastIssues = autoIssues;
+    if (!autoIssues.length) {
+      const normalized = normalizeLesson(autoFilled, meta, sourceChunks);
+      const gate = qualityGate(normalized, Boolean(input.sourceDocument));
+      if (!gate.blocking.length) return normalized;
+      lastIssues = [...gate.blocking, ...gate.style.slice(0, 3)];
+    } else {
+      lastIssues = autoIssues;
+    }
   }
   throw new HttpError(
     502,
@@ -1249,7 +1293,7 @@ async function generateLesson(config, input, outline, meta, index, signal) {
   );
 }
 
-function revisionPrompt(course, lesson, instruction) {
+function revisionPrompt(course, lesson, instruction, briefing = { lines: [] }) {
   const current = {
     title: lesson.title,
     intro: lesson.intro,
@@ -1266,6 +1310,11 @@ function revisionPrompt(course, lesson, instruction) {
     `章节：${lesson.title}`,
     lesson.objectives?.length ? `原有学习目标：${lesson.objectives.join('；')}` : '',
     `用户要求：${instruction || '在不改变主题的前提下，把讲解和案例写得更具体、更容易照着做。'}`,
+    briefing.lines.length
+      ? `这一节当前的短板（逐条修正，不要原样保留；改完再输出）：\n${briefing.lines
+          .map((line) => `- ${line}`)
+          .join('\n')}`
+      : '',
     '现有内容（仅供参考，不要照抄）：',
     JSON.stringify(current),
     '修订要求：保留本节主题和难度；重新写完整内容，不要输出修改说明；保持 4–5 段（2–3 段讲解 + 案例演示 + 动手练习）、2 段动画脚本（原理 3–4 步、生产过程 4–6 步）、3–5 道测验、2–4 条学习目标；字数与引用要求同课程生成。每个演示必须给 skill，从 flow/timeline/layers/cycle/cause-effect/compare/hierarchy/wave/anatomy 中按内容选一个；再给 style（technical-line / whiteboard / cutaway / storyboard）和 visualBrief（concept/mustShow/mustNotShow/altText）。',
@@ -1354,9 +1403,10 @@ function revisionPrompt(course, lesson, instruction) {
 }
 
 async function generateRevisedLesson(config, course, lesson, instruction, signal) {
+  const briefing = qualityBriefing(lesson, { hasSource: false });
   const messages = [
     { role: 'system', content: lessonSystem({}) },
-    { role: 'user', content: revisionPrompt(course, lesson, instruction) },
+    { role: 'user', content: revisionPrompt(course, lesson, instruction, briefing) },
   ];
   let lastIssues = [];
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1370,7 +1420,11 @@ async function generateRevisedLesson(config, course, lesson, instruction, signal
               ...messages,
               {
                 role: 'user',
-                content: `上一版没有达到要求：${lastIssues.join('；')}。请重写完整的一节并只输出 JSON。`,
+                content: `上一版没有达到要求：${lastIssues.join('；')}。${
+                  lastIssues.every((issue) => !/缺少|需为|重复|少于|动画/.test(issue))
+                    ? '结构已经合格，只修这些问题，其余内容保持不变。'
+                    : '请重写完整的一节'
+                }只输出 JSON。`,
               },
             ],
         { maxTokens: 8000, signal }
@@ -1382,11 +1436,22 @@ async function generateRevisedLesson(config, course, lesson, instruction, signal
     }
     lastIssues = lessonIssues(payload, []);
     if (!lastIssues.length) {
-      return normalizeLesson(
+      const normalized = normalizeLesson(
         payload,
         { title: lesson.title, duration: lesson.duration, type: lesson.type },
         []
       );
+      const gate = qualityGate(normalized, false);
+      if (gate.blocking.length) {
+        lastIssues = [...gate.blocking, ...gate.style.slice(0, 3)];
+      } else if (gate.style.length && attempt === 0) {
+        // 结构没问题时，再花一次重试专门补风格短板
+        lastIssues = gate.style.slice(0, 5);
+      } else {
+        return gate.style.length
+          ? { ...normalized, qualityWarnings: gate.style.slice(0, 5) }
+          : normalized;
+      }
     }
   }
   throw new HttpError(502, `章节重写未达到要求（${lastIssues.slice(0, 2).join('；')}），请重试`);
@@ -1546,5 +1611,6 @@ export const __testables = {
   lessonIssues,
   normalizeCitations,
   outlineIssues,
+  revisionPrompt,
   parseCoursePayload,
 };

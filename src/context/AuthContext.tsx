@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 
 interface AuthContextValue {
   user: User | null;
+  applyUser: (user: User) => void;
   authLoading: boolean;
   login: (email: string, password: string) => Promise<User>;
   register: (displayName: string, email: string, password: string) => Promise<User>;
@@ -52,9 +53,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  const applyUser = useCallback((nextUser: User) => {
+    setUser(nextUser);
+  }, []);
+
   const value = useMemo(
-    () => ({ user, authLoading, login, register, logout }),
-    [user, authLoading, login, register, logout]
+    () => ({ user, applyUser, authLoading, login, register, logout }),
+    [user, applyUser, authLoading, login, register, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

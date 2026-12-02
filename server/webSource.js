@@ -1,4 +1,4 @@
-import { HttpError } from './db.js';
+import { HttpError } from './errors.js';
 import { assertSafePublicUrl } from './network.js';
 
 const MAX_BYTES = 2 * 1024 * 1024;

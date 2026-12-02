@@ -42,6 +42,7 @@ describe('validateCourseInput', () => {
         text: '温度 25–35℃，偏振度不低于 99.9%。',
         type: '标准/规范',
         publisher: '某标准化技术委员会',
+        publishedAt: '2024',
       },
     });
     expect(result.sourceDocument.publisher).toBe('某标准化技术委员会');
@@ -61,6 +62,51 @@ describe('validateCourseInput', () => {
         },
       })
     ).toThrow();
+  });
+});
+
+describe('web research opt-in', () => {
+  it('allows a technical topic when the caller opts into research', () => {
+    const result = validateCourseInput({
+      ...validInput,
+      topic: '离子注入机的核心工艺',
+      research: true,
+    });
+    expect(result.allowWebResearch).toBe(true);
+    expect(result.sourceDocument).toBeUndefined();
+  });
+
+  it('ignores the research flag for general topics', () => {
+    const result = validateCourseInput({
+      ...validInput,
+      topic: '手冲咖啡的水温控制',
+      research: true,
+    });
+    expect(result.allowWebResearch).toBe(false);
+  });
+
+  it('still requires a source for technical topics without the flag', () => {
+    expect(() => validateCourseInput({ ...validInput, topic: '离子注入机的核心工艺' })).toThrow(
+      /技术\/工艺类/
+    );
+  });
+});
+
+describe('source metadata', () => {
+  it('rejects a source without a publication date', () => {
+    expect(() =>
+      validateCourseInput({
+        ...validInput,
+        topic: '偏光片来料检验',
+        category: '材料与制造',
+        sourceDocument: {
+          name: '规范.pdf',
+          text: '温度 25–35℃。',
+          type: '标准/规范',
+          publisher: '某标准化技术委员会',
+        },
+      })
+    ).toThrow(/发布年份/);
   });
 });
 
@@ -148,14 +194,50 @@ describe('source citations', () => {
     expect(issues.join('')).toContain('逐字');
   });
 
-  it('flags a teaching section without a citation', () => {
+  it('flags a teaching section that has neither a citation nor a disclosure', () => {
     const issues = __testables.citationIssues(
-      [validCitations[0], { ...validCitations[1], sectionIndex: 0 }],
+      [validCitations[0], { ...validCitations[0] }],
       chunks,
       sections,
       lessonText
     );
-    expect(issues.join('')).toContain('没有引用');
+    expect(issues.join('')).toContain('推断口径');
+  });
+
+  it('accepts an uncited section that carries a disclosure', () => {
+    const disclosed = [
+      sections[0],
+      { heading: '拉伸倍率', content: '倍率受设备与配方影响，属推断，实际以工艺文件为准。' },
+    ];
+    // 两条引用都指向第一段，第二段没有引用，但有推断标注
+    const issues = __testables.citationIssues(
+      [validCitations[0], { ...validCitations[0], quote: '温度 25–35℃' }],
+      chunks,
+      disclosed,
+      disclosed.map((section) => section.content).join('')
+    );
+    expect(issues.filter((issue) => issue.includes('推断口径'))).toEqual([]);
+  });
+
+  it('rejects a source lesson that only has two teaching sections', () => {
+    const issues = __testables.lessonIssues(
+      {
+        title: '测试节',
+        intro: '导'.repeat(130),
+        sections: [
+          { heading: '讲解一', content: '内容'.repeat(220) },
+          { heading: '案例演示：场景', content: '内容'.repeat(220) },
+          { heading: '动手练习与自检', content: '内容'.repeat(90) },
+        ],
+        keyPoints: ['要点一加依据说明', '要点二加依据说明', '要点三加依据说明'],
+        example: '换一个场景：'.repeat(30),
+        objectives: ['能解释第一件事并判断', '能解释第二件事并判断'],
+        demos: [],
+        quizItems: [],
+      },
+      [{ id: 'S1', text: '资料片段内容。' }]
+    );
+    expect(issues.join('')).toContain('3 段讲解');
   });
 
   it('requires citations when source chunks are present', () => {
@@ -308,5 +390,77 @@ describe('visual brief fallback', () => {
     expect(brief.mustShow).toEqual(['放卷', '贴合']);
     expect(brief.mustNotShow.length).toBeGreaterThan(0);
     expect(brief.altText).toContain('层间贴合');
+  });
+});
+
+describe('revisionPrompt', () => {
+  it('injects the current lesson shortcomings into the rewrite prompt', () => {
+    const prompt = __testables.revisionPrompt(
+      { title: '测试课程', category: '科技前沿', difficulty: '入门' },
+      {
+        title: '测试章节',
+        duration: 10,
+        type: '概念学习',
+        intro: '导引',
+        objectives: ['目标'],
+        sections: [],
+        keyPoints: [],
+        example: '',
+        demos: [],
+        quizItems: [],
+      },
+      '',
+      { lines: ['讲解段「原理」仅 240 字（精编标准 300+）', '案例没有按「第一步、第二步…」展开'] }
+    );
+    expect(prompt).toContain('这一节当前的短板');
+    expect(prompt).toContain('讲解段「原理」仅 240 字');
+    expect(prompt).toContain('案例没有按');
+  });
+
+  it('omits the section when there is nothing to fix', () => {
+    const prompt = __testables.revisionPrompt(
+      { title: '测试课程', category: '科技前沿', difficulty: '入门' },
+      {
+        title: '测试章节',
+        duration: 10,
+        type: '概念学习',
+        intro: '',
+        sections: [],
+        keyPoints: [],
+        example: '',
+        demos: [],
+        quizItems: [],
+      },
+      '写具体一点',
+      { lines: [] }
+    );
+    expect(prompt).not.toContain('这一节当前的短板');
+    expect(prompt).toContain('写具体一点');
+  });
+});
+
+describe('technical topics need a source', () => {
+  const sourceDocument = {
+    name: '设备手册节选',
+    text: '离子注入机由离子源、质量分析、加速、扫描与靶室组成。'.repeat(10),
+    type: '设备/工艺手册',
+    publisher: '某设备厂商',
+    publishedAt: '2025',
+  };
+
+  it('rejects a technical topic without a source document', () => {
+    expect(() => validateCourseInput({ ...validInput, topic: '离子注入机的核心工艺' })).toThrow(
+      /技术\/工艺类/
+    );
+  });
+
+  it('accepts the same topic once a source document is attached', () => {
+    const result = validateCourseInput({
+      ...validInput,
+      topic: '离子注入机的核心工艺',
+      sourceDocument,
+    });
+    expect(result.sourceDocument.publisher).toBe('某设备厂商');
+    expect(result.strictSource).toBe(true);
   });
 });

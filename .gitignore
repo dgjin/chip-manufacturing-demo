@@ -10,3 +10,7 @@ dist-ssr
 tsconfig.app.tsbuildinfo
 tsconfig.tsbuildinfo
 !.env.example
+.dev.vars
+worker/seed/
+.wrangler/
+public/narration/*__*__*.mp3

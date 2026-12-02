@@ -16,12 +16,15 @@ import {
   setSessionCookie,
 } from './auth.js';
 import { documentUpload, extractDocument } from './documents.js';
+import { isAdminEmail } from './admin.js';
 import { config } from './config.js';
 import { logger, requestLogger } from './logger.js';
 import { metricsSnapshot } from './metrics.js';
 import { createDatabaseRateLimiter, createRateLimiter, securityHeaders } from './security.js';
 import { normalizeRenderDemo, renderVisual, visualAssetPath } from './visualRender.js';
 import { fetchWebSource } from './webSource.js';
+import { buildLessonScript, narrationKey, resolveVoice } from './narration.js';
+import { synthesizeNarration } from './narrationAudio.js';
 import {
   cancelBackgroundJob,
   closeDatabase,
@@ -39,6 +42,7 @@ import {
   getModelConfig,
   pingDatabase,
   getModelCredentials,
+  getUserActivityOverview,
   getUserBySession,
   importCourses,
   initializeDatabase,
@@ -55,6 +59,10 @@ import {
   setLessonProgress,
   updateCourse,
   updateLessonContent,
+  deleteOtherSessions,
+  updateUserPassword,
+  updateUserProfile,
+  verifyUserPassword,
 } from './db.js';
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -164,6 +172,45 @@ app.get(
   })
 );
 
+app.patch(
+  '/api/auth/profile',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    const displayName =
+      typeof request.body?.displayName === 'string' ? request.body.displayName.trim() : '';
+    if (!displayName || displayName.length > 50) {
+      return response.status(400).json({ message: '昵称长度需要为 1–50 个字符' });
+    }
+    const updated = await updateUserProfile(user.id, displayName);
+    response.json({ user: updated });
+  })
+);
+
+app.post(
+  '/api/auth/password',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    const currentPassword =
+      typeof request.body?.currentPassword === 'string' ? request.body.currentPassword : '';
+    const newPassword =
+      typeof request.body?.newPassword === 'string' ? request.body.newPassword : '';
+    if (!currentPassword) {
+      return response.status(400).json({ message: '请输入当前密码' });
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return response.status(400).json({ message: '新密码长度需要为 8–128 个字符' });
+    }
+    if (!(await verifyUserPassword(user.id, currentPassword))) {
+      return response.status(400).json({ message: '当前密码不正确' });
+    }
+    await updateUserPassword(user.id, newPassword);
+    await deleteOtherSessions(user.id, getSessionToken(request));
+    response.status(204).end();
+  })
+);
+
 app.get(
   '/api/ai/config',
   asyncRoute(async (request, response) => {
@@ -226,6 +273,42 @@ app.post(
       });
     });
     response.json({ document: await extractDocument(request.file) });
+  })
+);
+
+app.post(
+  '/api/ai/narration-audio',
+  rateLimiter({ name: 'narration', windowMs: 60 * 60 * 1000, max: 60 }),
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const courseId = typeof request.body?.courseId === 'string' ? request.body.courseId : '';
+    const lessonId = typeof request.body?.lessonId === 'string' ? request.body.lessonId : '';
+    if (!courseId || !lessonId) {
+      return response.status(400).json({ message: '课程或章节标识无效' });
+    }
+    const courses = await getLearningState(request.user?.id || null);
+    const course = courses.find((item) => item.id === courseId);
+    if (!course) return response.status(404).json({ message: '课程不存在或不可见' });
+    const lesson = course.lessons.find((item) => item.id === lessonId);
+    if (!lesson) return response.status(404).json({ message: '章节不存在' });
+
+    const voice = resolveVoice(request.body?.voice);
+    const script = buildLessonScript(lesson);
+    const key = await narrationKey(voice.key, script);
+    const { buffer, cached } = await synthesizeNarration({
+      text: script,
+      voice: voice.voice,
+      key,
+    });
+    if (request.body?.warm === true) {
+      return response.status(204).end();
+    }
+    response.set('Content-Type', 'audio/mpeg');
+    response.set('Content-Length', String(buffer.length));
+    response.set('Cache-Control', 'private, max-age=86400');
+    response.set('X-Narration-Voice', voice.voice);
+    response.set('X-Narration-Cached', cached ? '1' : '0');
+    return response.status(200).send(buffer);
   })
 );
 
@@ -321,6 +404,18 @@ app.post(
     const config = await getModelCredentials(user.id);
     const course = await generateCourseWithModel(config, input, user);
     response.status(201).json({ course });
+  })
+);
+
+app.get(
+  '/api/admin/users',
+  asyncRoute(async (request, response) => {
+    await authenticate(request);
+    const user = requireUser(request);
+    if (!isAdminEmail(user.email, config.adminEmails)) {
+      return response.status(403).json({ message: '只有管理员可以查看用户统计' });
+    }
+    response.json(await getUserActivityOverview());
   })
 );
 
@@ -566,7 +661,13 @@ app.post(
     if (!Number.isInteger(body.itemIndex) || body.itemIndex < 0 || body.itemIndex > 30) {
       return response.status(400).json({ message: '题目序号无效' });
     }
-    if (!Number.isInteger(body.selectedIndex) || body.selectedIndex < 0 || body.selectedIndex > 3) {
+    const selectedIndexes = Array.isArray(body.selectedIndexes)
+      ? body.selectedIndexes.filter((value) => Number.isInteger(value) && value >= 0 && value <= 3)
+      : null;
+    if (
+      !selectedIndexes?.length &&
+      (!Number.isInteger(body.selectedIndex) || body.selectedIndex < 0 || body.selectedIndex > 3)
+    ) {
       return response.status(400).json({ message: '选项序号无效' });
     }
     const durationMs = Number.isInteger(body.durationMs)
@@ -579,6 +680,7 @@ app.post(
         lessonId,
         itemIndex: body.itemIndex,
         selectedIndex: body.selectedIndex,
+        ...(selectedIndexes?.length ? { selectedIndexes } : {}),
         durationMs,
         source,
       },

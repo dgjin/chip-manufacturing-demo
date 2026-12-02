@@ -98,7 +98,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState('');
   const [storageStatus, setStorageStatus] = useState<StorageStatus>('connecting');
   const [storageError, setStorageError] = useState('');
-  const noteTimers = useRef(new Map<string, ReturnType<typeof window.setTimeout>>());
+  const noteTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   const notify = useCallback((message: string) => setToast(message), []);
 
@@ -112,7 +112,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         .catch((error: unknown) => {
           setStorageStatus('offline');
           setStorageError(error instanceof Error ? error.message : '数据库连接失败');
-          notify(error instanceof Error ? error.message : '保存失败，请检查 MySQL 连接');
+          notify(error instanceof Error ? error.message : '保存失败，请检查数据库连接');
         });
     },
     [notify]
@@ -121,7 +121,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (authLoading) return;
     let cancelled = false;
-    for (const timer of noteTimers.current.values()) window.clearTimeout(timer);
+    for (const timer of noteTimers.current.values()) clearTimeout(timer);
     noteTimers.current.clear();
 
     async function synchronize() {
@@ -133,7 +133,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           const legacyCourses = window.localStorage.getItem(migrationMarker)
             ? []
             : loadLegacyCourses();
-          const candidates = [...cachedCourses, ...legacyCourses]
+          // 服务端已经有课程时，不再把本地缓存「补」回去：课程被删掉后，
+          // 任何打开过的浏览器都会把旧缓存重新导入，等于删不掉。
+          // 只有在服务端一门课都没有（新账号/首次迁移）时才导入本地缓存。
+          const candidates = [
+            ...(remoteCourses.length === 0 ? cachedCourses : []),
+            ...legacyCourses,
+          ]
             .filter(
               (course) =>
                 course.source === 'generated' &&
@@ -350,8 +356,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
       const key = `${courseId}:${lessonId}`;
       const existingTimer = noteTimers.current.get(key);
-      if (existingTimer) window.clearTimeout(existingTimer);
-      const timer = window.setTimeout(() => {
+      if (existingTimer) clearTimeout(existingTimer);
+      const timer = setTimeout(() => {
         noteTimers.current.delete(key);
         runPersistence(learningApi.saveNote(courseId, lessonId, note));
       }, NOTE_SAVE_DELAY);
@@ -446,7 +452,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           role="status"
         >
           <span className="mr-3 h-2 w-2 animate-pulse rounded-full bg-violet-500" />
-          正在连接 MySQL，同步学习数据…
+          正在连接数据库，同步学习数据…
         </div>
       ) : (
         children

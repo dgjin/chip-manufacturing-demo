@@ -16,6 +16,7 @@ import {
   updateGenerationJobRecord,
 } from './db.js';
 import { generateCourse, refineCourse } from './ai.js';
+import { collectResearch } from './webResearch.js';
 import { renderVisual } from './visualRender.js';
 
 const workerId = `${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -36,6 +37,25 @@ function retryable(error) {
   if (!error) return true;
   if (typeof error.status === 'number') return error.status >= 500;
   return true;
+}
+
+// 技术/工艺类且用户允许联网时，先检索公开资料；检索不到就让任务失败，不凭空生成。
+async function prepareGenerationInput(job) {
+  const input = job.input || {};
+  if (!input.allowWebResearch || input.sourceDocument) return input;
+  await updateGenerationJobRecord(job.id, {
+    status: 'running',
+    stage: 'research',
+    completed: 0,
+    total: 0,
+  });
+  const research = await collectResearch(input.topic);
+  return {
+    ...input,
+    sourceDocument: research.sourceDocument,
+    strictSource: true,
+    allowWebResearch: false,
+  };
 }
 
 async function processJob(job) {
@@ -59,7 +79,8 @@ async function processJob(job) {
     if (!user) throw Object.assign(new Error('任务用户不存在'), { status: 400 });
     if (job.type === 'generation') {
       const modelConfig = await getModelCredentials(job.userId);
-      const course = await generateCourse(modelConfig, job.input, user, {
+      const input = await prepareGenerationInput(job);
+      const course = await generateCourse(modelConfig, input, user, {
         signal: controller.signal,
         onProgress: (progress) => {
           void updateGenerationJobRecord(job.id, {

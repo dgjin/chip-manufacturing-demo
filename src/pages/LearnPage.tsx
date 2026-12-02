@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -25,6 +25,8 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import { LessonDemoGallery } from '@/components/learning/LessonDemoGallery';
 import { LessonNarrator } from '@/components/learning/LessonNarrator';
 import { LessonQuizPanel } from '@/components/learning/LessonQuizPanel';
+import { LessonSimulation } from '@/components/learning/LessonSimulation';
+import { lessonSimulations } from '@/lib/lessonSimulations';
 import { LessonHistoryModal } from '@/components/learning/LessonHistoryModal';
 import { LessonRegenerateModal } from '@/components/learning/LessonRegenerateModal';
 import { LessonMediaGallery } from '@/components/learning/LessonMediaGallery';
@@ -32,9 +34,31 @@ import { useAuth } from '@/context/AuthContext';
 import { useLearning } from '@/context/LearningContext';
 import { extractParameterClaims } from '@/lib/contentTrust';
 import { buildLessonBlocks } from '@/lib/lessonBlocks';
+import { LessonSection } from '@/components/learning/LessonSection';
 import { getCourseProgress } from '@/lib/learning';
 import { learningApi } from '@/lib/learningApi';
 import type { Lesson, LessonBlock } from '@/types/learning';
+
+// 引用来源分级：一手标准/教材 > 技术文件 > 网络公开资料
+const SOURCE_TIERS: Record<string, { label: string; className: string }> = {
+  '标准/规范': { label: '一手标准', className: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
+  '教材/专著': { label: '教材', className: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
+  '论文/研究报告': { label: '论文', className: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
+  '设备/工艺手册': { label: '设备手册', className: 'bg-sky-50 text-sky-700 ring-sky-100' },
+  '专利/技术文献': { label: '专利', className: 'bg-sky-50 text-sky-700 ring-sky-100' },
+  企业工艺文件: { label: '企业资料', className: 'bg-amber-50 text-amber-700 ring-amber-100' },
+  网络公开资料: { label: '网络资料', className: 'bg-zinc-100 text-zinc-600 ring-zinc-200' },
+};
+
+function sourceTier(sourceType?: string) {
+  if (!sourceType) return null;
+  return (
+    SOURCE_TIERS[sourceType] || {
+      label: '未分级',
+      className: 'bg-zinc-100 text-zinc-500 ring-zinc-200',
+    }
+  );
+}
 
 export function LearnPage() {
   const { courseId, lessonId } = useParams();
@@ -71,6 +95,24 @@ export function LearnPage() {
     void learningApi.logEvent('lesson_viewed', { courseId, lessonId });
   }, [user, courseId, lessonId]);
 
+  const outlineRef = useRef<HTMLElement | null>(null);
+
+  // 侧栏固定后自己滚动：切到下一节时把当前项滚进可视区，保证完整目录随时可见
+  useEffect(() => {
+    const container = outlineRef.current;
+    if (!container) return;
+    const active = container.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!active) return;
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    const overflowBottom = activeRect.bottom > containerRect.bottom - 16;
+    const overflowTop = activeRect.top < containerRect.top + 16;
+    if (!overflowBottom && !overflowTop) return;
+    const offset = activeRect.top - containerRect.top + container.scrollTop;
+    const target = Math.max(0, offset - container.clientHeight / 2 + active.clientHeight / 2);
+    container.scrollTo({ top: target, behavior: 'smooth' });
+  }, [lesson?.id]);
+
   if (!course) return <Navigate to="/library" replace />;
   if (!lesson) return <Navigate to={`/learn/${course.id}/${course.lessons[0].id}`} replace />;
 
@@ -103,7 +145,12 @@ export function LearnPage() {
   const isOwner = Boolean(user && course.ownerId === user.id);
   const handleLessonRegenerated = (updated: Lesson) => {
     replaceLesson(course.id, updated);
-    notify('本节已重写，旧的作答和复习记录已清空');
+    const warnings = updated.qualityWarnings ?? [];
+    notify(
+      warnings.length
+        ? `本节已重写，作答记录已清空；还有 ${warnings.length} 处可以再打磨一次`
+        : '本节已重写，旧的作答和复习记录已清空'
+    );
     setRegenerateOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -174,7 +221,7 @@ export function LearnPage() {
 
   return (
     <div className="min-h-screen bg-white">
-      <header className="sticky top-16 z-30 flex h-16 items-center justify-between border-b border-zinc-200 bg-white/95 px-5 backdrop-blur lg:top-0 lg:h-[72px] lg:px-8">
+      <header className="sticky top-16 z-30 flex min-h-16 items-center justify-between gap-2 border-b border-zinc-200 bg-white/95 px-3 backdrop-blur sm:px-5 lg:top-0 lg:h-[72px] lg:px-8">
         <div className="flex min-w-0 items-center gap-3">
           <Link
             to="/library"
@@ -205,7 +252,7 @@ export function LearnPage() {
             <button
               type="button"
               onClick={() => void copyShareLink()}
-              className="flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-200 hover:text-violet-700"
+              className="hidden h-10 items-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-200 hover:text-violet-700 sm:flex"
               aria-label="复制共享课程链接"
               title="复制共享课程链接"
             >
@@ -217,7 +264,7 @@ export function LearnPage() {
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-200 hover:text-violet-700"
+              className="hidden h-10 items-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-200 hover:text-violet-700 sm:flex"
               aria-label="查看本节历史版本"
               title="查看并恢复历史版本"
             >
@@ -229,7 +276,7 @@ export function LearnPage() {
             <button
               type="button"
               onClick={() => setRegenerateOpen(true)}
-              className="flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-200 hover:text-violet-700"
+              className="hidden h-10 items-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-200 hover:text-violet-700 sm:flex"
               aria-label="重写本节内容"
               title="只重写本节，课程结构不变"
             >
@@ -278,7 +325,7 @@ export function LearnPage() {
           <button
             type="button"
             onClick={() => setOutlineOpen((value) => !value)}
-            className="flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 lg:hidden"
+            className="flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 lg:hidden"
             aria-expanded={outlineOpen}
           >
             <BookOpen size={15} />
@@ -288,9 +335,10 @@ export function LearnPage() {
         </div>
       </header>
 
-      <div className="mx-auto grid max-w-[1480px] lg:grid-cols-[286px_minmax(0,1fr)]">
+      <div className="mx-auto grid max-w-[1480px] lg:grid-cols-[286px_minmax(0,1fr)] lg:items-start">
         <aside
-          className={`${outlineOpen ? 'block' : 'hidden'} border-b border-zinc-200 bg-[#fbfcf9] px-5 py-6 lg:block lg:min-h-[calc(100vh-72px)] lg:border-b-0 lg:border-r lg:px-5 lg:py-8`}
+          ref={outlineRef}
+          className={`${outlineOpen ? 'block' : 'hidden'} border-b border-zinc-200 bg-[#fbfcf9] px-5 py-6 lg:sticky lg:top-[72px] lg:block lg:h-[calc(100vh-72px)] lg:overflow-y-auto lg:overscroll-contain lg:border-b-0 lg:border-r lg:px-5 lg:py-8 [scrollbar-width:thin]`}
         >
           {user ? (
             <div className="flex items-center gap-4 rounded-2xl border border-zinc-200 bg-white p-4">
@@ -324,13 +372,13 @@ export function LearnPage() {
               </Link>
             </div>
           )}
-          <div className="mt-7 mb-3 flex items-center justify-between px-1">
+          <div className="mt-5 mb-2 flex items-center justify-between px-1">
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-400">
               Course outline
             </p>
             <span className="text-[10px] text-zinc-400">{course.lessons.length} 节</span>
           </div>
-          <nav className="space-y-1.5" aria-label="课程章节">
+          <nav className="space-y-1" aria-label="课程章节">
             {course.lessons.map((item, index) => {
               const active = item.id === lesson.id;
               const done = course.completedLessonIds.includes(item.id);
@@ -340,7 +388,7 @@ export function LearnPage() {
                   to={`/learn/${course.id}/${item.id}`}
                   onClick={() => setOutlineOpen(false)}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex gap-3 rounded-xl border p-3 transition-colors ${active ? 'border-violet-200 bg-violet-50' : 'border-transparent hover:bg-zinc-100'}`}
+                  className={`flex gap-2.5 rounded-xl border px-3 py-2.5 transition-colors ${active ? 'border-violet-200 bg-violet-50' : 'border-transparent hover:bg-zinc-100'}`}
                 >
                   <span
                     className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${done ? 'bg-emerald-100 text-emerald-700' : active ? 'bg-violet-600 text-white' : 'bg-zinc-100 text-zinc-400'}`}
@@ -365,7 +413,7 @@ export function LearnPage() {
           {course.lessons.length > 1 ? (
             <Link
               to={`/placement/${course.id}`}
-              className="mt-5 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-violet-100 bg-violet-50/60 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
+              className="mt-4 flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-violet-100 bg-violet-50/60 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
             >
               <Compass size={13} />
               我学过一些，先做放置测
@@ -384,7 +432,7 @@ export function LearnPage() {
         </aside>
 
         <main className="min-w-0 px-5 py-9 sm:px-9 lg:px-12 lg:py-12 xl:px-16">
-          <article className="mx-auto max-w-[780px]">
+          <article className="mx-auto max-w-[760px]">
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-zinc-400">
               <span className="rounded-full bg-violet-100 px-2.5 py-1 text-violet-700">
                 {lesson.type}
@@ -398,12 +446,15 @@ export function LearnPage() {
             <h1 className="mt-5 text-[32px] font-bold leading-[1.25] tracking-[-0.035em] text-zinc-950 sm:text-[40px]">
               {lesson.title}
             </h1>
-            <p className="mt-5 border-l-2 border-violet-300 pl-4 text-[15px] leading-8 text-zinc-500">
+            <p className="mt-5 border-l-2 border-violet-300 pl-4 text-[16px] leading-[1.9] text-zinc-600">
               {lesson.intro}
             </p>
             <LessonNarrator
+              key={`${course.id}-${lesson.id}`}
+              courseId={course.id}
+              lessonId={lesson.id}
               title={lesson.title}
-              text={[
+              fallbackText={[
                 lesson.title,
                 lesson.intro,
                 ...lesson.sections.map((section) => `${section.heading}。${section.content}`),
@@ -510,31 +561,9 @@ export function LearnPage() {
               </section>
             ) : null}
 
-            <div className="mt-10 space-y-9">
+            <div className="mt-11 space-y-11">
               {textBlocks.map((block, index) => (
-                <section key={`${block.type}-${block.heading}`} data-block={block.type}>
-                  <div className="mb-3 flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-[11px] font-semibold text-violet-500">
-                      0{index + 1}
-                    </span>
-                    <h2 className="text-xl font-bold tracking-tight text-zinc-900">
-                      {block.heading}
-                    </h2>
-                    {block.type === 'case' ? (
-                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[9px] font-semibold text-amber-700">
-                        案例
-                      </span>
-                    ) : null}
-                    {block.type === 'exercise' ? (
-                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-semibold text-emerald-700">
-                        练习
-                      </span>
-                    ) : null}
-                  </div>
-                  <p className="whitespace-pre-line text-[15px] leading-8 text-zinc-600">
-                    {block.content}
-                  </p>
-                </section>
+                <LessonSection key={`${block.type}-${block.heading}`} index={index} block={block} />
               ))}
             </div>
 
@@ -555,14 +584,23 @@ export function LearnPage() {
                         </p>
                       ) : null}
                       <p className="text-xs leading-6 text-zinc-600">“{citation.quote}”</p>
-                      <footer className="mt-1 text-[10px] text-zinc-400">
-                        {course.provenance?.sourceName || '参考资料'} · {citation.sourceId}
+                      <footer className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
+                        {sourceTier(course.provenance?.sourceType) ? (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 font-semibold ring-1 ${sourceTier(course.provenance?.sourceType)?.className}`}
+                          >
+                            {sourceTier(course.provenance?.sourceType)?.label}
+                          </span>
+                        ) : null}
+                        <span>
+                          {course.provenance?.sourceName || '参考资料'} · {citation.sourceId}
+                        </span>
                         {citation.auto ? (
                           <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">
                             自动匹配，请核对
                           </span>
                         ) : null}
-                        {citation.note ? ` · ${citation.note}` : ''}
+                        {citation.note ? <span>· {citation.note}</span> : null}
                       </footer>
                     </blockquote>
                   ))}
@@ -593,25 +631,48 @@ export function LearnPage() {
                 Case transfer
               </p>
               <h2 className="mt-2 text-lg font-bold text-zinc-900">换个场景，再用一次</h2>
-              <p className="mt-3 whitespace-pre-line text-sm leading-7 text-zinc-600">
+              <p className="mt-3 whitespace-pre-line text-[15px] leading-[1.9] text-zinc-700">
                 {lesson.example}
               </p>
             </section>
 
-            <section className="mt-10">
-              <h2 className="flex items-center gap-2 text-lg font-bold">
-                <Sparkles size={18} className="text-violet-600" />
-                记住这三个要点
-              </h2>
-              <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                {lesson.keyPoints.map((point, index) => (
-                  <div key={point} className="rounded-2xl border border-zinc-200 p-4">
-                    <span className="text-[10px] font-bold text-zinc-300">0{index + 1}</span>
-                    <p className="mt-2 text-xs leading-6 text-zinc-600">{point}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
+            {lesson.keyPoints.length ? (
+              <section className="mt-12 rounded-[22px] border border-violet-100 bg-violet-50/40 px-6 py-6">
+                <div className="flex items-center justify-between">
+                  <h2 className="flex items-center gap-2 text-sm font-bold text-violet-900">
+                    <Sparkles size={16} className="text-violet-600" />
+                    本节要点
+                  </h2>
+                  <span className="text-[10px] font-medium text-violet-500">
+                    {lesson.keyPoints.length} 条
+                  </span>
+                </div>
+                <p className="mt-2 text-[11px] leading-5 text-violet-700/80">
+                  先合上这一页，用自己的话把这几条说一遍，再往下做题——回忆比重读更有用。
+                </p>
+                <ul className="mt-4 space-y-3">
+                  {lesson.keyPoints.map((point, index) => (
+                    <li key={point} className="flex gap-3">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white text-[10px] font-bold text-violet-700 ring-1 ring-violet-200">
+                        {index + 1}
+                      </span>
+                      <p className="text-[14.5px] leading-[1.85] text-zinc-700">{point}</p>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {lesson.simulation || lessonSimulations[lesson.id] ? (
+              <LessonSimulation
+                model={
+                  (lesson.simulation?.model ?? lessonSimulations[lesson.id].model) as
+                    | 'implant-profile'
+                    | 'adhesive-peel'
+                }
+                title={lesson.simulation?.title ?? lessonSimulations[lesson.id]?.title}
+              />
+            ) : null}
 
             <LessonQuizPanel
               key={`${lesson.id}-${lesson.contentVersion ?? 1}`}
@@ -619,12 +680,13 @@ export function LearnPage() {
               completed={completed}
               canSaveProgress={Boolean(user)}
               onComplete={() => toggleLessonComplete(course.id, lesson.id)}
-              onAttempt={(itemIndex, selectedIndex, durationMs) => {
+              onAttempt={(itemIndex, selectedIndex, durationMs, selectedIndexes) => {
                 void recordAttempt({
                   courseId: course.id,
                   lessonId: lesson.id,
                   itemIndex,
                   selectedIndex,
+                  ...(selectedIndexes?.length ? { selectedIndexes } : {}),
                   durationMs,
                   source: 'lesson',
                 });

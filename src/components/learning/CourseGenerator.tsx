@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import {
   ArrowRight,
@@ -14,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ModelSettingsModal } from '@/components/learning/ModelSettingsModal';
 import { useAuth } from '@/context/AuthContext';
 import { useLearning } from '@/context/LearningContext';
 import { withOriginalCourseMedia } from '@/data/lessonMedia';
@@ -22,6 +21,7 @@ import { loadDraft, saveDraft } from '@/lib/courseDraft';
 import { aiApi } from '@/lib/learningApi';
 import { defaultCategories, difficultyOptions, topicSuggestions } from '@/lib/courseGenerator';
 import { sourceTypeOptions } from '@/types/learning';
+import { looksTechnical } from '../../../server/topicRules.js';
 import type {
   Difficulty,
   ExtractedDocument,
@@ -67,7 +67,7 @@ export function CourseGenerator() {
   const [progress, setProgress] = useState<GenerationJob | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfig | null>(null);
   const [configLoaded, setConfigLoaded] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sourceMode, setSourceMode] = useState<'upload' | 'auto' | 'none' | null>(null);
   const [sourceDocument, setSourceDocument] = useState<ExtractedDocument | null>(null);
   const [sourceType, setSourceType] = useState<SourceType | ''>('');
   const [sourcePublisher, setSourcePublisher] = useState('');
@@ -95,12 +95,6 @@ export function CourseGenerator() {
       cancelled = true;
     };
   }, [user]);
-
-  const closeModelSettings = useCallback(() => setSettingsOpen(false), []);
-  const handleModelSaved = useCallback((config: ModelConfig) => {
-    setModelConfig(config);
-    setError('');
-  }, []);
 
   useEffect(() => {
     const handleFocus = () => inputRef.current?.focus();
@@ -181,12 +175,21 @@ export function CourseGenerator() {
       return;
     }
     if (!modelConfig) {
-      setSettingsOpen(true);
-      setError(configLoaded ? '请先配置并保存你的大模型' : '正在读取模型配置，请稍候');
+      setError(configLoaded ? '请先到「我的账号」配置大模型后再生成' : '正在读取模型配置，请稍候');
       return;
     }
     if (loadDraft(user?.id)) {
       setError('你还有一份未确认的课程草稿，请先到草稿页确认或放弃');
+      return;
+    }
+    if (technicalTopic && mode === 'none') {
+      setError(
+        '技术/工艺类主题请选择「上传权威资料」或「AI 联网检索」；没有来源时不生成，以免编造参数和结论。'
+      );
+      return;
+    }
+    if (technicalTopic && mode === 'upload' && !sourceDocument) {
+      setError('技术/工艺类主题需要先上传权威资料；没有来源时不生成，以免编造参数和结论。');
       return;
     }
     if (sourceDocument) {
@@ -196,6 +199,10 @@ export function CourseGenerator() {
       }
       if (!sourcePublisher.trim()) {
         setError('请填写发布机构、出版社或版本');
+        return;
+      }
+      if (!sourcePublishedAt.trim()) {
+        setError('请填写发布年份或版本，方便读者核对来源');
         return;
       }
       if (!sourceAcknowledged) {
@@ -213,6 +220,7 @@ export function CourseGenerator() {
         difficulty,
         lessonCount,
         prompt,
+        research: mode === 'auto',
         sourceDocument: sourceDocument
           ? {
               name: sourceDocument.name,
@@ -327,6 +335,13 @@ export function CourseGenerator() {
     );
   }
 
+  const technicalTopic = looksTechnical(topic, category === '自动识别' ? '' : category);
+  // 没手动选过时：技术/工艺类默认走联网检索，其他主题默认上传
+  const mode = sourceMode ?? (technicalTopic ? 'auto' : 'upload');
+  const sourceBlocked = Boolean(
+    technicalTopic && (mode === 'none' || (mode === 'upload' && !sourceDocument))
+  );
+
   return (
     <>
       <section
@@ -345,15 +360,15 @@ export function CourseGenerator() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
+          <Link
+            to="/account"
             className="flex min-h-9 max-w-40 items-center gap-1.5 rounded-full bg-violet-50 px-3 py-1.5 text-[10px] font-semibold text-violet-700 transition-colors hover:bg-violet-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
-            aria-label="配置我的大模型"
+            aria-label="到我的账号配置大模型"
+            title="到「我的账号」维护大模型配置"
           >
             <Settings2 size={12} className="shrink-0" />
-            <span className="truncate">{modelConfig?.model || '配置大模型'}</span>
-          </button>
+            <span className="truncate">{modelConfig?.model || '去配置模型'}</span>
+          </Link>
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 sm:p-7">
@@ -403,139 +418,238 @@ export function CourseGenerator() {
             ))}
           </div>
 
-          <div className="mt-5 rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 p-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="text-xs font-semibold text-zinc-600">
-                  导入学习资料{' '}
-                  <span className="font-normal text-zinc-400">（技术/工艺类必填）</span>
-                </p>
-                <p className="mt-1 text-[11px] leading-5 text-zinc-400">
-                  支持 PDF、DOC、DOCX，最大 12
-                  MB；只提取文字，不保存原文件。严格模式下只使用资料中的事实，并保存被引用的短片段用于核对。
-                </p>
-              </div>
-              <input
-                ref={documentInputRef}
-                type="file"
-                accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                onChange={handleDocumentSelected}
-                disabled={documentUploading || generating}
-                className="sr-only"
-                aria-label="选择 PDF 或 Word 学习资料"
-              />
+          <div className="mt-5 rounded-xl border border-zinc-200 bg-white p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold text-zinc-600">资料来源</p>
+              {technicalTopic ? (
+                <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700 ring-1 ring-violet-100">
+                  检测到技术 / 工艺类主题
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-2 grid gap-2 sm:grid-cols-3">
               <button
                 type="button"
-                onClick={() => documentInputRef.current?.click()}
-                disabled={documentUploading || generating}
-                className="flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-300 hover:text-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 disabled:cursor-not-allowed disabled:opacity-60"
+                onClick={() => setSourceMode('upload')}
+                aria-pressed={mode === 'upload'}
+                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                  sourceMode === 'upload'
+                    ? 'border-violet-300 bg-violet-50/70'
+                    : 'border-zinc-200 hover:border-zinc-300'
+                }`}
               >
-                {documentUploading ? (
-                  <LoaderCircle size={15} className="animate-spin" />
-                ) : (
-                  <FileUp size={15} />
-                )}
-                {documentUploading ? '正在提取文字…' : sourceDocument ? '更换文档' : '选择文档'}
+                <span className="block text-[11px] font-semibold text-zinc-800">上传权威资料</span>
+                <span className="mt-0.5 block text-[10px] leading-4 text-zinc-500">
+                  标准、教材、设备手册、专利或公开网页；技术/工艺类必须
+                </span>
               </button>
-            </div>
-            <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-              <input
-                value={sourceUrl}
-                onChange={(event) => setSourceUrl(event.target.value)}
-                maxLength={2000}
-                placeholder="或粘贴公开资料 URL（http/https）"
-                aria-label="公开资料网页地址"
-                className="h-10 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 text-xs outline-none placeholder:text-zinc-300 focus:border-violet-400"
-              />
               <button
                 type="button"
-                onClick={() => void fetchSourceUrl()}
-                disabled={fetchingUrl || documentUploading || generating}
-                className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[11px] font-semibold text-zinc-600 hover:border-violet-300 hover:text-violet-700 disabled:opacity-50"
+                onClick={() => setSourceMode('auto')}
+                aria-pressed={mode === 'auto'}
+                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                  mode === 'auto'
+                    ? 'border-violet-300 bg-violet-50/70'
+                    : 'border-zinc-200 hover:border-zinc-300'
+                }`}
               >
-                {fetchingUrl ? '抓取中…' : '抓取网页'}
+                <span className="block text-[11px] font-semibold text-zinc-800">AI 联网检索</span>
+                <span className="mt-0.5 block text-[10px] leading-4 text-zinc-500">
+                  自动检索公开网页并逐段引用；检索不到就停下，不编造
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourceMode('none')}
+                aria-pressed={mode === 'none'}
+                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                  mode === 'none'
+                    ? 'border-amber-300 bg-amber-50/70'
+                    : 'border-zinc-200 hover:border-zinc-300'
+                }`}
+              >
+                <span className="block text-[11px] font-semibold text-zinc-800">不上传资料</span>
+                <span className="mt-0.5 block text-[10px] leading-4 text-zinc-500">
+                  只适合通识类主题；技术/工艺类不会生成
+                </span>
               </button>
             </div>
-            <p className="mt-1.5 text-[10px] leading-5 text-zinc-400">
-              只抓取公开 HTML/纯文本，仍要填写来源类型与出版方；不要用需要登录的内网页面。
-            </p>
-
-            {sourceDocument && (
-              <>
-                <div
-                  className="mt-3 flex min-h-12 items-center gap-3 rounded-lg border border-emerald-100 bg-emerald-50/70 px-3 py-2"
-                  role="status"
-                >
-                  <FileText size={18} className="shrink-0 text-emerald-700" aria-hidden="true" />
-                  <div className="min-w-0 flex-1">
-                    <p
-                      className="truncate text-xs font-semibold text-zinc-700"
-                      title={sourceDocument.name}
-                    >
-                      {sourceDocument.name}
-                    </p>
-                    <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-700">
-                      <Check size={11} aria-hidden="true" />
-                      已提取 {sourceDocument.characterCount.toLocaleString('zh-CN')} 字符
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={removeDocument}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
-                    aria-label={`移除文档 ${sourceDocument.name}`}
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-                <div className="mt-2 space-y-2 rounded-lg border border-zinc-200 bg-white p-3">
-                  <p className="text-[11px] font-semibold text-zinc-600">
-                    来源信息 <span className="font-normal text-rose-600">（必填）</span>
-                  </p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <select
-                      value={sourceType}
-                      onChange={(event) => setSourceType(event.target.value as SourceType | '')}
-                      aria-label="资料类型"
-                      className="h-10 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-600 outline-none focus:border-violet-400"
-                    >
-                      <option value="">选择资料类型</option>
-                      {sourceTypeOptions.map((option) => (
-                        <option key={option} value={option}>
-                          {option}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={sourcePublisher}
-                      onChange={(event) => setSourcePublisher(event.target.value)}
-                      maxLength={120}
-                      placeholder="发布机构/出版社/版本，如 SEMI、机械工业出版社"
-                      aria-label="发布机构或出版社"
-                      className="h-10 rounded-lg border border-zinc-200 px-2.5 text-xs outline-none placeholder:text-zinc-300 focus:border-violet-400"
-                    />
-                  </div>
-                  <input
-                    value={sourcePublishedAt}
-                    onChange={(event) => setSourcePublishedAt(event.target.value)}
-                    maxLength={40}
-                    placeholder="发布年份/版本（选填），如 2024、第 3 版"
-                    aria-label="发布年份或版本"
-                    className="h-10 w-full rounded-lg border border-zinc-200 px-2.5 text-xs outline-none placeholder:text-zinc-300 focus:border-violet-400"
+            <ul className="mt-2.5 grid gap-1 text-[10px] leading-4 text-zinc-500 sm:grid-cols-2">
+              {[
+                mode === 'none'
+                  ? '通识模式：不写具体参数、标准与结论'
+                  : mode === 'auto'
+                    ? '先联网检索公开资料，再按 3 段讲解 + 案例 + 练习逐段引用'
+                    : '每节 3 段讲解 + 案例 + 练习，讲解段要么逐字引用、要么标注推断',
+                '2 段动画（原理 + 生产过程），带分镜与读屏描述',
+                '3–5 道测验、2–4 条可检验目标、3–5 条要点',
+                '参数必须交代口径（典型值 / 约 / 属推断）',
+              ].map((item) => (
+                <li key={item} className="flex items-start gap-1.5">
+                  <Check
+                    size={11}
+                    className="mt-0.5 shrink-0 text-emerald-600"
+                    aria-hidden="true"
                   />
-                  <label className="flex items-start gap-2 text-[10px] leading-4 text-zinc-500">
-                    <input
-                      type="checkbox"
-                      checked={sourceAcknowledged}
-                      onChange={(event) => setSourceAcknowledged(event.target.checked)}
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-violet-600"
-                    />
-                    我确认这份资料与主题相关、来源可靠，并同意保存被引用的短片段用于核对。
-                  </label>
-                </div>
-              </>
-            )}
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
           </div>
+
+          {mode === 'upload' ? (
+            <div className="mt-3 rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 p-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-xs font-semibold text-zinc-600">
+                    导入学习资料{' '}
+                    <span className="font-normal text-zinc-400">（技术/工艺类必填）</span>
+                  </p>
+                  <p className="mt-1 text-[11px] leading-5 text-zinc-400">
+                    支持 PDF、DOC、DOCX、TXT、MD，最大 12
+                    MB；只提取文字，不保存原文件。严格模式下只使用资料中的事实，并保存被引用的短片段用于核对。
+                  </p>
+                </div>
+                <input
+                  ref={documentInputRef}
+                  type="file"
+                  accept=".pdf,.doc,.docx,.txt,.md,text/plain,text/markdown,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  onChange={handleDocumentSelected}
+                  disabled={documentUploading || generating}
+                  className="sr-only"
+                  aria-label="选择 PDF、Word、TXT 或 MD 学习资料"
+                />
+                <button
+                  type="button"
+                  onClick={() => documentInputRef.current?.click()}
+                  disabled={documentUploading || generating}
+                  className="flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 text-xs font-semibold text-zinc-600 transition-colors hover:border-violet-300 hover:text-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {documentUploading ? (
+                    <LoaderCircle size={15} className="animate-spin" />
+                  ) : (
+                    <FileUp size={15} />
+                  )}
+                  {documentUploading ? '正在提取文字…' : sourceDocument ? '更换文档' : '选择文档'}
+                </button>
+              </div>
+              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                <input
+                  value={sourceUrl}
+                  onChange={(event) => setSourceUrl(event.target.value)}
+                  maxLength={2000}
+                  placeholder="或粘贴公开资料 URL（http/https）"
+                  aria-label="公开资料网页地址"
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 text-xs outline-none placeholder:text-zinc-300 focus:border-violet-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void fetchSourceUrl()}
+                  disabled={fetchingUrl || documentUploading || generating}
+                  className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[11px] font-semibold text-zinc-600 hover:border-violet-300 hover:text-violet-700 disabled:opacity-50"
+                >
+                  {fetchingUrl ? '抓取中…' : '抓取网页'}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[10px] leading-5 text-zinc-400">
+                只抓取公开 HTML/纯文本，仍要填写来源类型与出版方；不要用需要登录的内网页面。
+              </p>
+
+              {sourceDocument && (
+                <>
+                  <div
+                    className="mt-3 flex min-h-12 items-center gap-3 rounded-lg border border-emerald-100 bg-emerald-50/70 px-3 py-2"
+                    role="status"
+                  >
+                    <FileText size={18} className="shrink-0 text-emerald-700" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="truncate text-xs font-semibold text-zinc-700"
+                        title={sourceDocument.name}
+                      >
+                        {sourceDocument.name}
+                      </p>
+                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-700">
+                        <Check size={11} aria-hidden="true" />
+                        已提取 {sourceDocument.characterCount.toLocaleString('zh-CN')} 字符
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={removeDocument}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                      aria-label={`移除文档 ${sourceDocument.name}`}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <div className="mt-2 space-y-2 rounded-lg border border-zinc-200 bg-white p-3">
+                    <p className="text-[11px] font-semibold text-zinc-600">
+                      来源信息 <span className="font-normal text-rose-600">（必填）</span>
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <select
+                        value={sourceType}
+                        onChange={(event) => setSourceType(event.target.value as SourceType | '')}
+                        aria-label="资料类型"
+                        className="h-10 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-600 outline-none focus:border-violet-400"
+                      >
+                        <option value="">选择资料类型</option>
+                        {sourceTypeOptions.map((option) => (
+                          <option key={option} value={option}>
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        value={sourcePublisher}
+                        onChange={(event) => setSourcePublisher(event.target.value)}
+                        maxLength={120}
+                        placeholder="发布机构/出版社/版本，如 SEMI、机械工业出版社"
+                        aria-label="发布机构或出版社"
+                        className="h-10 rounded-lg border border-zinc-200 px-2.5 text-xs outline-none placeholder:text-zinc-300 focus:border-violet-400"
+                      />
+                    </div>
+                    <input
+                      value={sourcePublishedAt}
+                      onChange={(event) => setSourcePublishedAt(event.target.value)}
+                      maxLength={40}
+                      placeholder="发布年份/版本（必填），如 2024、第 3 版、2025-11-29"
+                      aria-label="发布年份或版本"
+                      className="h-10 w-full rounded-lg border border-zinc-200 px-2.5 text-xs outline-none placeholder:text-zinc-300 focus:border-violet-400"
+                    />
+                    <label className="flex items-start gap-2 text-[10px] leading-4 text-zinc-500">
+                      <input
+                        type="checkbox"
+                        checked={sourceAcknowledged}
+                        onChange={(event) => setSourceAcknowledged(event.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-violet-600"
+                      />
+                      我确认这份资料与主题相关、来源可靠，并同意保存被引用的短片段用于核对。
+                    </label>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : mode === 'auto' ? (
+            <div className="mt-3 rounded-xl border border-violet-200 bg-violet-50/60 px-3 py-3 text-[11px] leading-5 text-violet-900">
+              生成时先联网检索公开资料（维基百科、政府与标准机构、高校等），把抓到的原文当作引用来源；
+              检索不到就停下并提示你上传文件。生成的是<strong>初稿</strong>
+              ，要到草稿页核对引用后才能发布。
+            </div>
+          ) : (
+            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-3 text-[11px] leading-5 text-amber-900">
+              {technicalTopic ? (
+                <>
+                  <strong>不会生成：</strong>
+                  这是技术 / 工艺类主题，请选择上传资料或让 AI
+                  联网检索，否则不生成，以免编造参数和结论。
+                </>
+              ) : (
+                <>不上传资料时只写通识内容；涉及具体参数、标准与结论的部分不会出现。</>
+              )}
+            </div>
+          )}
 
           {advanced && (
             <div className="mt-5 rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
@@ -622,7 +736,8 @@ export function CourseGenerator() {
             </div>
             <button
               type="submit"
-              disabled={documentUploading || generating}
+              disabled={documentUploading || generating || sourceBlocked}
+              title={sourceBlocked ? '技术/工艺类主题需要资料或联网检索' : undefined}
               className="group flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-violet-600 px-6 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(124,58,237,0.2)] transition-colors hover:bg-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Sparkles size={17} />
@@ -659,11 +774,13 @@ export function CourseGenerator() {
                 />
               </div>
               <p className="mt-2 text-[11px] text-zinc-500">
-                {progress?.stage === 'lessons' && totalLessons
-                  ? `正在写第 ${Math.min(completedLessons + 1, totalLessons)} / ${totalLessons} 节`
-                  : progress?.stage === 'saving'
-                    ? '正在校验并保存到内容库'
-                    : '正在规划章节与学习目标'}
+                {progress?.stage === 'research'
+                  ? '正在联网检索公开资料'
+                  : progress?.stage === 'lessons' && totalLessons
+                    ? `正在写第 ${Math.min(completedLessons + 1, totalLessons)} / ${totalLessons} 节`
+                    : progress?.stage === 'saving'
+                      ? '正在校验并保存到内容库'
+                      : '正在规划章节与学习目标'}
               </p>
             </div>
             <div className="mx-auto mt-6 max-w-xs space-y-3 text-left">
@@ -698,10 +815,6 @@ export function CourseGenerator() {
             </button>
           </div>
         </div>
-      )}
-
-      {settingsOpen && (
-        <ModelSettingsModal onClose={closeModelSettings} onSaved={handleModelSaved} />
       )}
     </>
   );

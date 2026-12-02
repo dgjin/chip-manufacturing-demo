@@ -10,6 +10,9 @@
     "dev:worker": "node --watch server/worker.js",
     "worker": "node server/worker.js",
     "db:init": "node server/init.js",
+    "narration:build": "node scripts/generate-narration-assets.mjs",
+    "content:seed": "node scripts/content-seed.mjs",
+    "check:parity": "node scripts/check-d1-parity.mjs",
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "eval:content": "node scripts/eval-content.mjs",
@@ -30,6 +33,7 @@
     "clsx": "^2.1.1",
     "dotenv": "^18.0.10",
     "express": "^4.22.3",
+    "hono": "^4.13.23",
     "lucide-react": "^0.468.0",
     "mammoth": "^1.13.0",
     "multer": "^2.5.0",
@@ -64,6 +68,7 @@
     "tailwindcss": "^3.4.17",
     "typescript": "~5.6.2",
     "vite": "^6.0.5",
-    "vitest": "^3.2.7"
+    "vitest": "^3.2.7",
+    "wrangler": "^4.170.0"
   }
 }

@@ -52,6 +52,14 @@ export function CourseCard({ course, view = 'grid', onEdit, onDelete }: CourseCa
             {course.visibility === 'shared' ? <Globe2 size={11} /> : <LockKeyhole size={11} />}
             {course.visibility === 'shared' ? '共享' : '私有'}
           </span>
+          {course.source === 'sample' ? (
+            <span
+              className="rounded-full border border-white/60 bg-amber-50/90 px-2.5 py-1 text-[10px] font-semibold text-amber-800 backdrop-blur-sm"
+              title="示例课只有骨架内容，用于体验生成与学习流程"
+            >
+              示例
+            </span>
+          ) : null}
         </div>
         {user ? (
           <button

@@ -4,6 +4,7 @@ import type {
   ExtractedDocument,
   GenerateCourseInput,
   GenerationJob,
+  UserActivityOverview,
   LearningAnalytics,
   LearningEffectCourse,
   LearningGraph,
@@ -55,6 +56,21 @@ export const authApi = {
     return result.user;
   },
 
+  async updateProfile(input: { displayName: string }) {
+    const result = await request<{ user: User }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    return result.user;
+  },
+
+  changePassword(input: { currentPassword: string; newPassword: string }) {
+    return request<void>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   async login(input: AuthInput) {
     const result = await request<{ user: User }>('/api/auth/login', {
       method: 'POST',
@@ -76,6 +92,12 @@ export const authApi = {
   },
 };
 
+export const adminApi = {
+  users() {
+    return request<UserActivityOverview>('/api/admin/users');
+  },
+};
+
 export const aiApi = {
   async getConfig() {
     const result = await request<{ config: ModelConfig | null }>('/api/ai/config');
@@ -88,6 +110,34 @@ export const aiApi = {
       body: JSON.stringify(input),
     });
     return result.config;
+  },
+
+  async warmNarration(input: { courseId: string; lessonId: string; voice: string }) {
+    await fetch('/api/ai/narration-audio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, warm: true }),
+    });
+  },
+
+  async narrate(input: { courseId: string; lessonId: string; voice: string }) {
+    const response = await fetch('/api/ai/narration-audio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+      throw new Error(payload?.message || `语音生成失败（${response.status}）`);
+    }
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.startsWith('audio/')) {
+      throw new Error('这一节还没有可播放的语音');
+    }
+    return {
+      blob: await response.blob(),
+      voiceFallback: response.headers.get('x-narration-fallback') === '1',
+    };
   },
 
   testConfig() {

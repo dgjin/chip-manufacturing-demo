@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -13,6 +13,8 @@ import type { Lesson } from '@/types/learning';
 
 interface AnswerState {
   selected: number | null;
+  selectedSet: number[];
+  orderPicks: number[];
   submitted: boolean;
   attempts: number;
   firstCorrect: boolean | null;
@@ -21,6 +23,8 @@ interface AnswerState {
 function initialAnswers(count: number): AnswerState[] {
   return Array.from({ length: count }, () => ({
     selected: null,
+    selectedSet: [],
+    orderPicks: [],
     submitted: false,
     attempts: 0,
     firstCorrect: null,
@@ -38,17 +42,53 @@ export function LessonQuizPanel({
   completed: boolean;
   canSaveProgress: boolean;
   onComplete: () => void;
-  onAttempt: (itemIndex: number, selectedIndex: number, durationMs: number) => void;
+  onAttempt: (
+    itemIndex: number,
+    selectedIndex: number,
+    durationMs: number,
+    selectedIndexes?: number[]
+  ) => void;
 }) {
   const items = lesson.quizItems?.length ? lesson.quizItems : [lesson.quiz];
   const [answers, setAnswers] = useState<AnswerState[]>(() => initialAnswers(items.length));
+  const [shuffleSeed, setShuffleSeed] = useState(0);
   const [index, setIndex] = useState(0);
   const [hintOpen, setHintOpen] = useState(false);
   const startedAt = useRef<number | null>(null);
 
   const item = items[index];
   const answer = answers[index];
-  const isCorrect = answer.submitted && answer.selected === item.correctIndex;
+  const isMulti = Array.isArray(item.correctIndexes) && item.correctIndexes.length > 0;
+  const isOrder = Array.isArray(item.correctOrder) && item.correctOrder.length > 0;
+  const expectedSet = isMulti ? (item.correctIndexes as number[]) : [item.correctIndex];
+  const picked = isOrder
+    ? answer.orderPicks
+    : isMulti
+      ? answer.selectedSet
+      : answer.selected === null
+        ? []
+        : [answer.selected];
+  // 每次重试换一种选项顺序，避免靠位置记住答案
+  const displayOrder = useMemo(() => {
+    const order = item.options.map((_, position) => position);
+    let seed = (shuffleSeed + 1) * 31 + index * 17 + item.options.length;
+    for (let i = order.length - 1; i > 0; i -= 1) {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      const j = seed % (i + 1);
+      const swap = order[i];
+      order[i] = order[j];
+      order[j] = swap;
+    }
+    return order;
+  }, [item, index, shuffleSeed]);
+
+  const isCorrect =
+    answer.submitted &&
+    picked.length > 0 &&
+    (isOrder
+      ? picked.length === item.correctOrder?.length &&
+        picked.every((value, position) => value === item.correctOrder?.[position])
+      : [...picked].sort().join(',') === [...expectedSet].sort().join(','));
   const allSubmitted = answers.every((entry) => entry.submitted);
   const firstCorrectCount = answers.filter((entry) => entry.firstCorrect).length;
   useEffect(() => {
@@ -61,6 +101,36 @@ export function LessonQuizPanel({
 
   const selectOption = (optionIndex: number) => {
     if (answer.submitted) return;
+    if (isOrder) {
+      setAnswers((current) =>
+        current.map((entry, entryIndex) =>
+          entryIndex === index
+            ? {
+                ...entry,
+                orderPicks: entry.orderPicks.includes(optionIndex)
+                  ? entry.orderPicks.filter((value) => value !== optionIndex)
+                  : [...entry.orderPicks, optionIndex],
+              }
+            : entry
+        )
+      );
+      return;
+    }
+    if (isMulti) {
+      setAnswers((current) =>
+        current.map((entry, entryIndex) =>
+          entryIndex === index
+            ? {
+                ...entry,
+                selectedSet: entry.selectedSet.includes(optionIndex)
+                  ? entry.selectedSet.filter((value) => value !== optionIndex)
+                  : [...entry.selectedSet, optionIndex].sort((a, b) => a - b),
+              }
+            : entry
+        )
+      );
+      return;
+    }
     setAnswers((current) =>
       current.map((entry, entryIndex) =>
         entryIndex === index ? { ...entry, selected: optionIndex } : entry
@@ -69,8 +139,9 @@ export function LessonQuizPanel({
   };
 
   const submit = () => {
-    if (answer.selected === null || answer.submitted) return;
-    const correct = answer.selected === item.correctIndex;
+    const picks = isMulti ? answer.selectedSet : answer.selected === null ? [] : [answer.selected];
+    if (!picks.length || answer.submitted) return;
+    const correct = [...picks].sort().join(',') === [...expectedSet].sort().join(',');
     const nextAnswers = answers.map((entry, entryIndex) =>
       entryIndex === index
         ? {
@@ -82,17 +153,25 @@ export function LessonQuizPanel({
         : entry
     );
     setAnswers(nextAnswers);
-    onAttempt(index, answer.selected, Date.now() - (startedAt.current ?? Date.now()));
+    onAttempt(
+      index,
+      picks[0],
+      Date.now() - (startedAt.current ?? Date.now()),
+      isMulti || isOrder ? picks : undefined
+    );
     if (!completed && nextAnswers.every((entry) => entry.submitted)) onComplete();
   };
 
   const retry = () => {
     setAnswers((current) =>
       current.map((entry, entryIndex) =>
-        entryIndex === index ? { ...entry, selected: null, submitted: false } : entry
+        entryIndex === index
+          ? { ...entry, selected: null, selectedSet: [], orderPicks: [], submitted: false }
+          : entry
       )
     );
     startedAt.current = Date.now();
+    setShuffleSeed((value) => value + 1);
   };
 
   const goTo = (nextIndex: number) => {
@@ -145,16 +224,32 @@ export function LessonQuizPanel({
         <legend className="w-full text-base font-semibold leading-7 text-zinc-900">
           {item.question}
         </legend>
+        {isMulti ? (
+          <p className="mt-1.5 text-[11px] font-medium text-violet-600">
+            多选题：选出所有正确项，选全才算对
+          </p>
+        ) : null}
+        {isOrder ? (
+          <p className="mt-1.5 text-[11px] font-medium text-violet-600">
+            排序题：按正确顺序依次点击选项，点错可再点一次取消
+          </p>
+        ) : null}
         <div className="mt-5 space-y-2.5">
-          {item.options.map((option, optionIndex) => {
-            const correct = optionIndex === item.correctIndex;
-            const chosen = answer.selected === optionIndex;
-            const wrong = answer.submitted && chosen && !correct;
+          {displayOrder.map((optionIndex, position) => {
+            const option = item.options[optionIndex];
+            const correct = isOrder ? false : expectedSet.includes(optionIndex);
+            const chosen = isOrder
+              ? answer.orderPicks.includes(optionIndex)
+              : isMulti
+                ? answer.selectedSet.includes(optionIndex)
+                : answer.selected === optionIndex;
+            const orderPosition = isOrder ? answer.orderPicks.indexOf(optionIndex) + 1 : 0;
+            const wrong = answer.submitted && chosen && (isOrder ? !isCorrect : !correct);
             return (
               <button
-                key={option}
+                key={`${optionIndex}-${option}`}
                 type="button"
-                role="radio"
+                role={isOrder ? 'button' : isMulti ? 'checkbox' : 'radio'}
                 aria-checked={chosen}
                 disabled={answer.submitted}
                 onClick={() => selectOption(optionIndex)}
@@ -169,7 +264,7 @@ export function LessonQuizPanel({
                 }`}
               >
                 <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold ${
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center border text-[11px] font-bold ${isMulti ? 'rounded-md' : 'rounded-full'} ${
                     answer.submitted && correct
                       ? 'border-emerald-500 bg-emerald-500 text-white'
                       : wrong
@@ -183,8 +278,10 @@ export function LessonQuizPanel({
                     <Check size={13} />
                   ) : wrong ? (
                     <X size={13} />
+                  ) : orderPosition ? (
+                    orderPosition
                   ) : (
-                    String.fromCharCode(65 + optionIndex)
+                    String.fromCharCode(65 + position)
                   )}
                 </span>
                 {option}

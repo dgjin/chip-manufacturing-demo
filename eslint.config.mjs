@@ -19,6 +19,21 @@ export default [
     },
   },
   {
+    // 这个目录是 Node 脚本，其中 screenshot.mjs 的 page.evaluate 回调在浏览器上下文执行
+    files: [
+      'scripts/xinmei-course/**/*.mjs',
+      'scripts/migrate-to-d1.mjs',
+      'scripts/generate-narration-assets.mjs',
+      'scripts/content-seed.mjs',
+      'scripts/narration-prune.mjs',
+      'scripts/check-d1-parity.mjs',
+      'content/**/*.mjs',
+    ],
+    languageOptions: {
+      globals: { ...globals.node, ...globals.browser },
+    },
+  },
+  {
     files: ['**/*.{ts,tsx}'],
     languageOptions: {
       parser: tsParser,

@@ -196,7 +196,7 @@ export function ProgressPage() {
         </div>
       </section>
 
-      <section className="mt-6 grid gap-4 sm:grid-cols-3">
+      <section className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-[22px] border border-zinc-200 bg-white p-5">
           <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-zinc-400">
             First attempt
@@ -233,7 +233,101 @@ export function ProgressPage() {
             <ArrowRight size={12} />
           </p>
         </Link>
+        <div className="rounded-[22px] border border-zinc-200 bg-white p-5">
+          <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-zinc-400">Review</p>
+          <p className="mt-2 text-3xl font-bold tracking-tight">
+            {analytics?.reviewTotal ? `${Math.round(analytics.reviewCompletionRate * 100)}%` : '—'}
+          </p>
+          <p className="mt-1 text-[11px] text-zinc-500">
+            复习完成率 · {analytics?.reviewReviewed ?? 0}/{analytics?.reviewTotal ?? 0} 条
+          </p>
+        </div>
       </section>
+
+      {analytics ? (
+        <section className="mt-6 rounded-[22px] border border-zinc-200 bg-white p-5 sm:p-6">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-zinc-400">
+                Mastery
+              </p>
+              <h2 className="mt-1 text-base font-bold tracking-tight">按课程看掌握度</h2>
+            </div>
+            <p className="text-[11px] text-zinc-400">首答正确率 · 完成节数 · 作答次数</p>
+          </div>
+
+          {analytics.perCourse.length ? (
+            <div className="mt-4 space-y-2.5">
+              {analytics.perCourse.map((item) => {
+                const percent = item.lessons
+                  ? Math.round((item.completed / item.lessons) * 100)
+                  : 0;
+                return (
+                  <div
+                    key={item.courseId}
+                    className="rounded-xl border border-zinc-100 bg-zinc-50/60 px-3.5 py-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Link
+                        to={`/learn/${item.courseId}`}
+                        className="min-w-0 truncate text-sm font-semibold text-zinc-800 hover:text-violet-700"
+                      >
+                        {item.title}
+                      </Link>
+                      <span className="shrink-0 text-[11px] text-zinc-500">
+                        {item.accuracy === null
+                          ? '未作答'
+                          : `首答 ${Math.round(item.accuracy * 100)}%`}
+                        {' · '}
+                        完成 {item.completed}/{item.lessons} 节 · 作答 {item.attempts} 次
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200">
+                      <div
+                        className="h-full rounded-full bg-violet-500"
+                        style={{ width: `${percent}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="mt-4 text-xs leading-6 text-zinc-400">
+              做过题或学完一节之后，这里会按课程显示掌握度；现在还没有可统计的记录。
+            </p>
+          )}
+
+          <div className="mt-6">
+            <p className="text-[11px] font-semibold text-zinc-500">近 14 天作答</p>
+            {analytics.daily.length ? (
+              <>
+                <div className="mt-2 flex h-16 items-end gap-1.5">
+                  {analytics.daily.map((day) => {
+                    const max = Math.max(...analytics.daily.map((entry) => entry.count), 1);
+                    return (
+                      <div
+                        key={day.date}
+                        className={`flex-1 rounded-t ${day.count ? 'bg-violet-400' : 'bg-zinc-100'}`}
+                        style={{
+                          height: `${day.count ? Math.max(8, (day.count / max) * 100) : 4}%`,
+                        }}
+                        title={`${day.date}：${day.count} 次`}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
+                  <span>14 天前</span>
+                  <span>今天</span>
+                </div>
+              </>
+            ) : (
+              <p className="mt-2 text-xs text-zinc-400">最近两周还没有作答记录。</p>
+            )}
+          </div>
+        </section>
+      ) : null}
 
       <div className="mt-8 grid gap-7 lg:grid-cols-[1.45fr_1fr]">
         {graph ? <LearningMap graph={graph} /> : null}

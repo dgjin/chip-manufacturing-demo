@@ -59,6 +59,7 @@ export function validateConfig(env = process.env) {
     webOrigins,
     trustProxy: env.TRUST_PROXY ? Number(env.TRUST_PROXY) : 1,
     secureCookies: isProduction || env.COOKIE_SECURE === '1',
+    adminEmails: env.ADMIN_EMAILS || 'dgjin@qq.com',
     db: {
       host: env.DB_HOST || '127.0.0.1',
       port: dbPort,

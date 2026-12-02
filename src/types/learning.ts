@@ -7,6 +7,35 @@ export interface User {
   id: string;
   email: string;
   displayName: string;
+  isAdmin?: boolean;
+}
+
+export interface UserActivity {
+  id: string;
+  email: string;
+  displayName: string;
+  createdAt: string | null;
+  lastSessionAt: string | null;
+  lastLoginAt: string | null;
+  lastActiveAt: string | null;
+  activeSessions: number;
+  courseCount: number;
+  eventCount: number;
+}
+
+export interface UserActivityOverview {
+  summary: {
+    totalUsers: number;
+    onlineSessions: number;
+    activeUsers7d: number;
+    loginsToday: number;
+  };
+  users: UserActivity[];
+}
+
+export interface LessonSimulationConfig {
+  model: 'implant-profile';
+  title?: string;
 }
 
 export interface LessonSection {
@@ -18,6 +47,10 @@ export interface LessonQuiz {
   question: string;
   options: string[];
   correctIndex: number;
+  /** 多选题（如故障诊断）用集合判分，存在时可忽略 correctIndex */
+  correctIndexes?: number[];
+  /** 排序题：选项的正确先后顺序（存选项下标） */
+  correctOrder?: number[];
   explanation: string;
   hint?: string;
   objectiveIndex?: number;
@@ -25,6 +58,7 @@ export interface LessonQuiz {
 
 export interface QuizAttemptInput {
   courseId: string;
+  selectedIndexes?: number[];
   lessonId: string;
   itemIndex: number;
   selectedIndex: number;
@@ -82,6 +116,15 @@ export interface LearningGraph {
   };
 }
 
+export interface CourseAccuracy {
+  courseId: string;
+  title: string;
+  lessons: number;
+  completed: number;
+  attempts: number;
+  accuracy: number | null;
+}
+
 export interface LearningAnalytics {
   attempts: number;
   correct: number;
@@ -90,6 +133,11 @@ export interface LearningAnalytics {
   dueReviews: number;
   completedLessons: number;
   attemptsLast7Days: number;
+  reviewTotal: number;
+  reviewReviewed: number;
+  reviewCompletionRate: number;
+  perCourse: CourseAccuracy[];
+  daily: Array<{ date: string; count: number }>;
 }
 
 export interface VisualRenderResult {
@@ -229,6 +277,7 @@ export type LessonBlock =
   | { type: 'animation'; demoIndexes: number[] };
 
 export interface Lesson {
+  simulation?: LessonSimulationConfig;
   id: string;
   title: string;
   duration: number;
@@ -246,6 +295,8 @@ export interface Lesson {
   contentVersion?: number;
   quiz: LessonQuiz;
   quizItems?: LessonQuiz[];
+  /** 重写后仍存在的风格短板（服务端精编标准给出的提示，不落库） */
+  qualityWarnings?: string[];
 }
 
 export interface CourseProvenance {
@@ -324,7 +375,7 @@ export interface ExtractedDocument {
 }
 
 export type GenerationStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-export type GenerationStage = 'outline' | 'lessons' | 'saving' | 'rendering' | 'done';
+export type GenerationStage = 'outline' | 'research' | 'lessons' | 'saving' | 'rendering' | 'done';
 
 export interface GenerationJob {
   id: string;
@@ -346,6 +397,7 @@ export interface GenerateCourseInput {
   difficulty: Difficulty;
   lessonCount: number;
   prompt: string;
+  research?: boolean;
   sourceDocument?: SourceDocument;
 }
 

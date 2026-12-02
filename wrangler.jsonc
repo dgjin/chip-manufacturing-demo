@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "zhixu-learn",
+  "main": "worker/src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "zhixu_learning",
+      "database_id": "c2fb980d-e2ad-441f-8fdd-6a493388359d",
+      "migrations_dir": "worker/migrations"
+    }
+  ],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "zhixu-jobs" }],
+    "consumers": [
+      { "queue": "zhixu-jobs", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2 }
+    ]
+  },
+  "vars": {
+    "APP_VERSION": "0.1.0"
+  }
+}

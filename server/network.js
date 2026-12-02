@@ -1,4 +1,13 @@
-import { lookup } from 'node:dns/promises';
+// DNS 解析在 Cloudflare Workers 上不可用：导入失败时返回 null，调用方退化为静态校验。
+let lookupPromise;
+async function resolveHost(host) {
+  if (!lookupPromise) {
+    lookupPromise = import('node:dns/promises').then((mod) => mod.lookup).catch(() => null);
+  }
+  const lookupFn = await lookupPromise;
+  if (!lookupFn) return null;
+  return lookupFn(host, { all: true, verbatim: true });
+}
 import { isIP } from 'node:net';
 import { HttpError } from './db.js';
 
@@ -65,10 +74,11 @@ export async function assertSafeModelEndpoint(baseUrl) {
   if (cachedUntil && cachedUntil > Date.now()) return;
   let addresses;
   try {
-    addresses = await lookup(hostname, { all: true, verbatim: true });
+    addresses = await resolveHost(hostname);
   } catch {
     throw new HttpError(400, '模型接口地址无法解析，请检查地址和网络');
   }
+  if (addresses === null) return;
   if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
     throw privateEndpointError();
   }
@@ -97,10 +107,11 @@ export async function assertSafePublicUrl(urlString, label = '网页地址') {
   if (cachedUntil && cachedUntil > Date.now()) return url;
   let addresses;
   try {
-    addresses = await lookup(hostname, { all: true, verbatim: true });
+    addresses = await resolveHost(hostname);
   } catch {
     throw new HttpError(400, `${label}无法解析，请检查地址和网络`);
   }
+  if (addresses === null) return url;
   if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
     throw new HttpError(400, `${label}不能指向本机或内网`);
   }

@@ -17,13 +17,10 @@ const connectionConfig = {
 
 let pool;
 
-export class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-    this.expose = true;
-  }
-}
+import { HttpError } from './errors.js';
+import { encodeOrder, encodeSelection, isAnswerCorrect } from './quizGrading.js';
+
+export { HttpError };
 
 async function ensureColumn(table, column, definition) {
   const [rows] = await getPool().query(
@@ -155,6 +152,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('learning_lessons', 'simulation_json', 'TEXT NULL');
   await ensureColumn('learning_courses', 'owner_id', 'VARCHAR(36) NULL AFTER id');
   await ensureColumn(
     'learning_courses',
@@ -512,6 +510,34 @@ export async function loginUser(email, password) {
   return valid ? publicUser(rows[0]) : null;
 }
 
+export async function updateUserProfile(userId, displayName) {
+  await getPool().execute(
+    'UPDATE learning_users SET display_name = ?, updated_at = ? WHERE id = ?',
+    [displayName, new Date(), userId]
+  );
+  const [rows] = await getPool().execute(
+    'SELECT id, email, display_name FROM learning_users WHERE id = ?',
+    [userId]
+  );
+  return rows[0] ? publicUser(rows[0]) : null;
+}
+
+export async function verifyUserPassword(userId, password) {
+  const [rows] = await getPool().execute('SELECT password_hash FROM learning_users WHERE id = ?', [
+    userId,
+  ]);
+  if (!rows[0]) return false;
+  return verifyPassword(password, rows[0].password_hash);
+}
+
+export async function updateUserPassword(userId, password) {
+  const hash = await hashPassword(password);
+  await getPool().execute(
+    'UPDATE learning_users SET password_hash = ?, updated_at = ? WHERE id = ?',
+    [hash, new Date(), userId]
+  );
+}
+
 export async function createSession(userId, token) {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + getSessionMaxAge() * 1000);
@@ -536,6 +562,14 @@ export async function getUserBySession(token) {
     return null;
   }
   return publicUser(rows[0]);
+}
+
+export async function deleteOtherSessions(userId, token) {
+  if (!userId) return;
+  await getPool().execute('DELETE FROM learning_sessions WHERE user_id = ? AND token_hash <> ?', [
+    userId,
+    tokenHash(token || ''),
+  ]);
 }
 
 export async function deleteSession(token) {
@@ -682,6 +716,7 @@ export async function getLearningState(userId = null) {
       citations: parseJson(row.citations_json, undefined),
       media: parseJson(row.media_json, undefined),
       demos: parseJson(row.demos_json, undefined),
+      simulation: parseJson(row.simulation_json, undefined),
     });
   }
 
@@ -995,19 +1030,32 @@ async function scheduleReview({ courseId, lessonId, itemIndex, correct, userId }
 }
 
 export async function recordQuizAttempt(
-  { courseId, lessonId, itemIndex, selectedIndex, durationMs, source = 'lesson' },
+  { courseId, lessonId, itemIndex, selectedIndex, selectedIndexes, durationMs, source = 'lesson' },
   userId
 ) {
   const lesson = await getReadableLesson(courseId, lessonId, userId);
   const items = lessonQuizItems(lesson);
   const item = items[itemIndex];
-  if (!item || !Array.isArray(item.options) || !Number.isInteger(selectedIndex)) {
+  const picks =
+    Array.isArray(selectedIndexes) && selectedIndexes.length
+      ? selectedIndexes
+      : Number.isInteger(selectedIndex)
+        ? [selectedIndex]
+        : [];
+  if (!item || !Array.isArray(item.options) || !picks.length) {
     throw new HttpError(400, '题目不存在或选项无效');
   }
-  if (selectedIndex < 0 || selectedIndex >= item.options.length) {
+  if (
+    picks.some((index) => !Number.isInteger(index) || index < 0 || index >= item.options.length)
+  ) {
     throw new HttpError(400, '选项范围无效');
   }
-  const correct = selectedIndex === item.correctIndex;
+  const storedSelection = Array.isArray(item.correctOrder)
+    ? encodeOrder(picks)
+    : picks.length > 1 || Array.isArray(item.correctIndexes)
+      ? encodeSelection(picks)
+      : picks[0];
+  const correct = isAnswerCorrect(item, picks);
   const [countRows] = await getPool().execute(
     `SELECT COUNT(*) AS count FROM learning_quiz_attempts
      WHERE user_id = ? AND course_id = ? AND lesson_id = ? AND item_index = ?`,
@@ -1024,7 +1072,7 @@ export async function recordQuizAttempt(
       courseId,
       lessonId,
       itemIndex,
-      selectedIndex,
+      storedSelection,
       correct ? 1 : 0,
       Number.isInteger(durationMs) ? durationMs : null,
       now,
@@ -1243,6 +1291,7 @@ export async function restoreLessonVersion(courseId, lessonId, version, userId) 
     citations: parseJson(row.citations_json, undefined),
     media: parseJson(row.media_json, undefined),
     demos: parseJson(row.demos_json, undefined),
+    simulation: parseJson(row.simulation_json, undefined),
   };
   const contentVersion = await updateLessonContent(courseId, lessonId, lesson, userId);
   return { ...lesson, id: lessonId, contentVersion };
@@ -1334,6 +1383,45 @@ export async function getLearningAnalytics(userId) {
      WHERE user_id = ? AND created_at >= ?`,
     [userId, new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)]
   );
+  const [reviewRows] = await getPool().execute(
+    `SELECT COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN last_result IS NOT NULL THEN 1 ELSE 0 END), 0) AS reviewed
+       FROM learning_review_items WHERE user_id = ?`,
+    [userId]
+  );
+  const [courseRows] = await getPool().execute(
+    `SELECT c.id AS courseId, c.title,
+            (SELECT COUNT(*) FROM learning_lessons l WHERE l.course_id = c.id) AS lessons,
+            (SELECT COUNT(*) FROM learning_lesson_progress p
+              WHERE p.user_id = ? AND p.course_id = c.id) AS completed,
+            (SELECT COUNT(*) FROM learning_quiz_attempts a
+              WHERE a.user_id = ? AND a.course_id = c.id) AS attempts
+       FROM learning_courses c
+      WHERE EXISTS (SELECT 1 FROM learning_quiz_attempts a WHERE a.user_id = ? AND a.course_id = c.id)
+         OR EXISTS (SELECT 1 FROM learning_lesson_progress p WHERE p.user_id = ? AND p.course_id = c.id)
+      ORDER BY attempts DESC, completed DESC`,
+    [userId, userId, userId, userId]
+  );
+  const [courseAccuracyRows] = await getPool().execute(
+    `SELECT course_id AS courseId, AVG(correct) AS rate FROM (
+       SELECT course_id, correct, ROW_NUMBER() OVER (
+         PARTITION BY course_id, lesson_id, item_index ORDER BY created_at, id
+       ) AS rn FROM learning_quiz_attempts WHERE user_id = ?
+     ) AS t WHERE rn = 1 GROUP BY course_id`,
+    [userId]
+  );
+  const [dailyRows] = await getPool().execute(
+    `SELECT DATE(created_at) AS day, COUNT(*) AS total
+       FROM learning_quiz_attempts
+      WHERE user_id = ? AND created_at >= ?
+      GROUP BY DATE(created_at) ORDER BY day`,
+    [userId, new Date(Date.now() - 13 * 24 * 60 * 60 * 1000)]
+  );
+  const accuracyByCourse = new Map(
+    courseAccuracyRows.map((row) => [row.courseId, Number(row.rate) || 0])
+  );
+  const reviewTotal = Number(reviewRows[0]?.total || 0);
+  const reviewReviewed = Number(reviewRows[0]?.reviewed || 0);
   return {
     attempts: Number(attemptRows[0]?.total || 0),
     correct: Number(attemptRows[0]?.correct || 0),
@@ -1342,6 +1430,24 @@ export async function getLearningAnalytics(userId) {
     dueReviews: Number(dueRows[0]?.total || 0),
     completedLessons: Number(progressRows[0]?.total || 0),
     attemptsLast7Days: Number(weekRows[0]?.total || 0),
+    reviewTotal,
+    reviewReviewed,
+    reviewCompletionRate: reviewTotal ? reviewReviewed / reviewTotal : 0,
+    perCourse: courseRows.map((row) => ({
+      courseId: row.courseId,
+      title: row.title,
+      lessons: Number(row.lessons) || 0,
+      completed: Number(row.completed) || 0,
+      attempts: Number(row.attempts) || 0,
+      accuracy: accuracyByCourse.get(row.courseId) ?? null,
+    })),
+    daily: Array.from({ length: 14 }, (_, index) => {
+      const date = new Date(Date.now() - (13 - index) * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10);
+      const row = dailyRows.find((item) => String(item.day).slice(0, 10) === date);
+      return { date, count: Number(row?.total) || 0 };
+    }),
   };
 }
 
@@ -1561,6 +1667,45 @@ export async function cancelBackgroundJob(id, userId) {
     [new Date(), id, userId]
   );
   return getGenerationJobRecord(id, userId);
+}
+
+export async function getUserActivityOverview() {
+  const now = new Date();
+  const since = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const [rows] = await getPool().execute(
+    `SELECT u.id,
+            u.email,
+            u.display_name AS displayName,
+            u.created_at AS createdAt,
+            (SELECT MAX(s.created_at) FROM learning_sessions s WHERE s.user_id = u.id) AS lastSessionAt,
+            (SELECT COUNT(*) FROM learning_sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS activeSessions,
+            (SELECT MAX(e.created_at) FROM learning_events e WHERE e.user_id = u.id AND e.event_type = 'login') AS lastLoginAt,
+            (SELECT MAX(e.created_at) FROM learning_events e WHERE e.user_id = u.id) AS lastActiveAt,
+            (SELECT COUNT(*) FROM learning_courses c WHERE c.owner_id = u.id) AS courseCount,
+            (SELECT COUNT(*) FROM learning_events e WHERE e.user_id = u.id) AS eventCount
+       FROM learning_users u
+      ORDER BY COALESCE(lastActiveAt, u.created_at) DESC`,
+    [now]
+  );
+  const [summaryRows] = await getPool().execute(
+    `SELECT
+       (SELECT COUNT(*) FROM learning_users) AS totalUsers,
+       (SELECT COUNT(*) FROM learning_sessions WHERE expires_at > ?) AS onlineSessions,
+       (SELECT COUNT(DISTINCT user_id) FROM learning_events WHERE created_at >= ?) AS activeUsers7d,
+       (SELECT COUNT(*) FROM learning_events WHERE event_type = 'login' AND created_at >= ?) AS loginsToday`,
+    [now, since, new Date(now.getFullYear(), now.getMonth(), now.getDate())]
+  );
+  const iso = (value) => (value instanceof Date ? value.toISOString() : value || null);
+  return {
+    summary: summaryRows[0],
+    users: rows.map((row) => ({
+      ...row,
+      createdAt: iso(row.createdAt),
+      lastSessionAt: iso(row.lastSessionAt),
+      lastLoginAt: iso(row.lastLoginAt),
+      lastActiveAt: iso(row.lastActiveAt),
+    })),
+  };
 }
 
 export async function getUserProfile(userId) {

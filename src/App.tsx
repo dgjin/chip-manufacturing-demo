@@ -4,6 +4,8 @@ import { HomePage } from '@/components/layout/HomePage';
 import { NotFoundPage } from '@/components/layout/NotFoundPage';
 import { LibraryPage } from '@/pages/LibraryPage';
 import { LearnPage } from '@/pages/LearnPage';
+import { AccountPage } from '@/pages/AccountPage';
+import { AdminUsersPage } from '@/pages/AdminUsersPage';
 import { ProgressPage } from '@/pages/ProgressPage';
 import { ReviewPage } from '@/pages/ReviewPage';
 import { AuthProvider } from '@/context/AuthContext';
@@ -27,6 +29,8 @@ function App() {
               <Route path="/progress" element={<ProgressPage />} />
               <Route path="/review" element={<ReviewPage />} />
               <Route path="/draft" element={<DraftPage />} />
+              <Route path="/account" element={<AccountPage />} />
+              <Route path="/admin/users" element={<AdminUsersPage />} />
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </AppShell>
